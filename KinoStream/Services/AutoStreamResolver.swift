@@ -2,10 +2,11 @@ import Foundation
 
 struct ResolvedVideo: Identifiable, Hashable, Sendable {
     let id: String
-    let sourceName: String      // "RuTube" или "VK Видео"
+    let sourceName: String
     let title: String
     let durationSeconds: Int
     let embedURL: URL
+    let directStreamURL: URL?
     let score: Int
 
     var formattedDuration: String {
@@ -18,7 +19,6 @@ struct ResolvedVideo: Identifiable, Hashable, Sendable {
 }
 
 enum AutoStreamResolver {
-    /// Стоп-слова для отсева реакций, обзоров, трейлеров и нарезок
     private static let junkKeywords: [String] = [
         "реакция", "реакции", "реакт", "react", "reaction",
         "обзор", "разбор", "пересказ", "краткий пересказ", "за 10 минут", "за 5 минут",
@@ -27,10 +27,56 @@ enum AutoStreamResolver {
         "мнение", "критика", "смотрю", "смотрим", "впервые смотрю",
         "эдит", "edit", "amv", "клип", "опенинг", "opening", "эндинг", "ending",
         "спойлер", "интервью", "подкаст", "теории", "пасхалки", "объяснение концовки",
-        "стрим", "stream", "прохождение"
+        "стрим", "stream", "прохождение",
+        "все серии", "весь сезон", "полностью сезон", "подряд", "марафон", "сборник"
     ]
 
-    /// Автоматически ищет видео одновременно на RuTube и VK, фильтрует мусор и возвращает лучшие совпадения
+    private static let foreignRemakeMarkers: [String] = [
+        "русская версия", "российская версия", "нтв", "стс", "тнт", "ремейк", "адаптация"
+    ]
+
+    private static let stopWords: Set<String> = [
+        "в", "во", "на", "с", "со", "и", "к", "по", "о", "об", "из", "от", "за", "у", "до", "не", "но", "а",
+        "the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or",
+        "сериал", "фильм", "аниме", "смотреть", "онлайн", "hd", "1080", "720"
+    ]
+
+    private static let sxeRegex = try? NSRegularExpression(
+        pattern: #"(?<![a-zа-яё0-9])s0*(\d{1,2})\s*[.\-_ ]?\s*e0*(\d{1,4})(?!\d)"#,
+        options: [.caseInsensitive]
+    )
+    private static let xFormatRegex = try? NSRegularExpression(
+        pattern: #"(?<!\d)0*(\d{1,2})\s*[xх]\s*0*(\d{1,4})(?!\d)"#,
+        options: [.caseInsensitive]
+    )
+    private static let seasonBeforeRegex = try? NSRegularExpression(
+        pattern: #"(?<!\d)0*(\d{1,2})\s*(?:сезон(?:а|е|ов)?|сез\.?|season)(?![a-zа-яё0-9])"#,
+        options: [.caseInsensitive]
+    )
+    private static let seasonAfterRegex = try? NSRegularExpression(
+        pattern: #"(?<![a-zа-яё0-9])(?:сезон|season)\s*[:#№\-]?\s*0*(\d{1,2})(?!\d)"#,
+        options: [.caseInsensitive]
+    )
+    private static let episodeBeforeRegex = try? NSRegularExpression(
+        pattern: #"(?<!\d)0*(\d{1,4})\s*(?:сери(?:я|и|ю|й)|сер\.?|эпизод(?:а|е|ов)?|эп\.?|episode|ep\.?)(?![a-zа-яё0-9])"#,
+        options: [.caseInsensitive]
+    )
+    private static let episodeAfterRegex = try? NSRegularExpression(
+        pattern: #"(?<![a-zа-яё0-9])(?:серия|серии|эпизод|episode|ep\.?)\s*[:#№\-]?\s*0*(\d{1,4})(?!\d)"#,
+        options: [.caseInsensitive]
+    )
+    private static let episodeRangeRegex = try? NSRegularExpression(
+        pattern: #"(?<!\d)(\d{1,3})\s*[-–—]\s*(\d{1,3})\s*(?:сери(?:и|й|я)|сер\.?|эпизод(?:ы|ов)?|ep)"#,
+        options: [.caseInsensitive]
+    )
+    private static let episodeRangeAfterRegex = try? NSRegularExpression(
+        pattern: #"(?:серии|серий|эпизоды|episodes)\s*[:#№]?\s*(\d{1,3})\s*[-–—]\s*(\d{1,3})(?!\d)"#,
+        options: [.caseInsensitive]
+    )
+    private static let yearRegex = try? NSRegularExpression(
+        pattern: #"(?<!\d)(19\d{2}|20[0-2]\d)(?!\d)"#
+    )
+
     static func resolve(
         title: String,
         originalTitle: String,
@@ -39,75 +85,188 @@ enum AutoStreamResolver {
         isAnime: Bool,
         season: Int,
         episode: Int,
-        voiceover: String
+        voiceover: String,
+        preferredSource: MediaSourcePreference = .auto,
+        blockedIds: Set<String> = []
     ) async -> [ResolvedVideo] {
-        // Реалистичные границы длительности в секундах
         let durationRange: ClosedRange<Int>
         if isAnime && isSeries {
-            durationRange = 900...2400       // 15–40 мин (серия аниме)
+            durationRange = 900...2700
         } else if isSeries {
-            durationRange = 1200...5100      // 20–85 мин (серия сериала)
+            durationRange = 1100...5400
         } else {
-            durationRange = 3900...15000     // 65–250 мин (полнометражный фильм)
+            durationRange = 3600...16000
         }
 
-        let cleanYear = (year == "—") ? "" : year
-        let primaryQuery: String
-        let fallbackQuery: String
-
-        if isSeries {
-            primaryQuery = "\(title) \(season) сезон \(episode) серия \(voiceover)"
-            fallbackQuery = "\(title) \(season) сезон \(episode) серия"
-        } else {
-            primaryQuery = "\(title) \(cleanYear) фильм \(voiceover)"
-            fallbackQuery = "\(title) \(cleanYear) фильм"
-        }
-
-        // 1. Первый проход с учётом озвучки
-        var candidates = await searchAllPlatforms(query: primaryQuery, minDuration: durationRange.lowerBound)
-        var filtered = filterAndRank(
-            candidates: candidates,
+        let queries = buildQueries(
             title: title,
             originalTitle: originalTitle,
+            year: year,
+            isSeries: isSeries,
+            isAnime: isAnime,
+            season: season,
+            episode: episode,
+            voiceover: voiceover
+        )
+
+        var allCandidates: [ResolvedVideo] = []
+        await withTaskGroup(of: [ResolvedVideo].self) { group in
+            for query in queries {
+                group.addTask {
+                    await searchPlatforms(
+                        query: query,
+                        minDuration: durationRange.lowerBound,
+                        preferredSource: preferredSource
+                    )
+                }
+            }
+            for await batch in group {
+                allCandidates.append(contentsOf: batch)
+            }
+        }
+
+        let strictResults = filterAndRankStrict(
+            candidates: allCandidates,
+            title: title,
+            originalTitle: originalTitle,
+            year: year,
             isSeries: isSeries,
             season: season,
             episode: episode,
             voiceover: voiceover,
-            durationRange: durationRange
+            durationRange: durationRange,
+            blockedIds: blockedIds
         )
 
-        // 2. Если с озвучкой ничего чистого не нашлось — ищем без неё
-        if filtered.isEmpty {
-            candidates = await searchAllPlatforms(query: fallbackQuery, minDuration: durationRange.lowerBound)
-            filtered = filterAndRank(
-                candidates: candidates,
-                title: title,
-                originalTitle: originalTitle,
-                isSeries: isSeries,
-                season: season,
-                episode: episode,
-                voiceover: voiceover,
-                durationRange: durationRange
-            )
+        let top = Array(strictResults.prefix(6))
+        guard !top.isEmpty else { return [] }
+
+        // Пробуем извлечь прямой поток (.m3u8/.mp4) для запуска в CustomApplePlayerView без интерфейса RuTube
+        var enriched: [ResolvedVideo] = []
+        await withTaskGroup(of: (Int, ResolvedVideo).self) { group in
+            for (idx, video) in top.enumerated() {
+                group.addTask {
+                    let stream = await extractDirectStream(from: video.embedURL)
+                    let updated = ResolvedVideo(
+                        id: video.id,
+                        sourceName: video.sourceName,
+                        title: video.title,
+                        durationSeconds: video.durationSeconds,
+                        embedURL: video.embedURL,
+                        directStreamURL: stream,
+                        score: video.score
+                    )
+                    return (idx, updated)
+                }
+            }
+            for await pair in group {
+                enriched.append(pair.1)
+            }
         }
 
-        return Array(filtered.prefix(6))
+        return enriched.sorted { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.durationSeconds > rhs.durationSeconds
+        }
     }
 
-    private static func searchAllPlatforms(query: String, minDuration: Int) async -> [ResolvedVideo] {
+    private static func extractDirectStream(from embedURL: URL) async -> URL? {
+        var req = URLRequest(url: embedURL)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://rutube.ru/", forHTTPHeaderField: "Referer")
+        req.timeoutInterval = 6
+
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        let unescaped = text.replacingOccurrences(of: "\\/", with: "/")
+        let pattern = #"https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+
+        let range = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
+        for match in regex.matches(in: unescaped, range: range) {
+            if let r = Range(match.range, in: unescaped),
+               let url = URL(string: String(unescaped[r])) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private static func buildQueries(
+        title: String,
+        originalTitle: String,
+        year: String,
+        isSeries: Bool,
+        isAnime: Bool,
+        season: Int,
+        episode: Int,
+        voiceover: String
+    ) -> [String] {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanOrig = originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanYear = (year == "—" || year.isEmpty) ? "" : String(year.prefix(4))
+        let hasDistinctOrig = !cleanOrig.isEmpty && normalize(cleanOrig) != normalize(cleanTitle)
+
+        var list: [String] = []
+
+        if isSeries {
+            if isAnime && season == 1 {
+                list.append("\(cleanTitle) \(episode) серия \(voiceover)")
+                list.append("\(cleanTitle) \(episode) серия")
+                list.append("\(cleanTitle) 1 сезон \(episode) серия")
+            } else {
+                list.append("\(cleanTitle) \(season) сезон \(episode) серия \(voiceover)")
+                list.append("\(cleanTitle) \(season) сезон \(episode) серия")
+                if season == 1 {
+                    list.append("\(cleanTitle) \(episode) серия")
+                }
+            }
+
+            if hasDistinctOrig {
+                let sPad = String(format: "%02d", season)
+                let ePad = String(format: "%02d", episode)
+                list.append("\(cleanOrig) \(season) сезон \(episode) серия")
+                list.append("\(cleanOrig) S\(sPad)E\(ePad)")
+            }
+        } else {
+            list.append("\(cleanTitle) \(cleanYear) фильм \(voiceover)")
+            list.append("\(cleanTitle) \(cleanYear) фильм")
+            list.append("\(cleanTitle) \(cleanYear)")
+            if hasDistinctOrig {
+                list.append("\(cleanOrig) \(cleanYear)")
+            }
+        }
+
+        var seen = Set<String>()
+        return list
+            .map { $0.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
+    private static func searchPlatforms(
+        query: String,
+        minDuration: Int,
+        preferredSource: MediaSourcePreference
+    ) async -> [ResolvedVideo] {
         var collected: [ResolvedVideo] = []
-        let vkToken = SourcesConfig.vkAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let vkToken = PlayerSettings.shared.effectiveVKToken
 
         await withTaskGroup(of: [ResolvedVideo].self) { group in
-            group.addTask {
-                await searchRuTube(query: query)
+            if preferredSource == .auto || preferredSource == .rutube {
+                group.addTask {
+                    await searchRuTube(query: query)
+                }
             }
-            if !vkToken.isEmpty {
+            if (preferredSource == .auto || preferredSource == .vk), !vkToken.isEmpty {
                 group.addTask {
                     await searchVK(query: query, minDuration: minDuration, token: vkToken)
                 }
             }
-
             for await batch in group {
                 collected.append(contentsOf: batch)
             }
@@ -115,68 +274,82 @@ enum AutoStreamResolver {
         return collected
     }
 
-    private static func filterAndRank(
+    private static func filterAndRankStrict(
         candidates: [ResolvedVideo],
         title: String,
         originalTitle: String,
+        year: String,
         isSeries: Bool,
         season: Int,
         episode: Int,
         voiceover: String,
-        durationRange: ClosedRange<Int>
+        durationRange: ClosedRange<Int>,
+        blockedIds: Set<String>
     ) -> [ResolvedVideo] {
-        let titleWords = extractKeywords(from: title)
-        let originalWords = extractKeywords(from: originalTitle)
-        let voWords = extractKeywords(from: voiceover)
+        let voWords = significantTokens(from: voiceover)
+        let expectedYearInt = Int(String(year.prefix(4)))
+        let isForeignShow = !originalTitle.isEmpty && originalTitle.range(of: "[A-Za-z]", options: .regularExpression) != nil
 
         var seenURLs = Set<String>()
         var scored: [ResolvedVideo] = []
 
         for item in candidates {
+            if blockedIds.contains(item.id) { continue }
             guard seenURLs.insert(item.embedURL.absoluteString).inserted else { continue }
 
-            let lowerTitle = item.title.lowercased()
+            let normTitle = normalize(item.title)
 
-            // 1. Жёстко отсекаем реакции, обзоры, трейлеры и нарезки
-            if junkKeywords.contains(where: { lowerTitle.contains($0) }) {
+            if junkKeywords.contains(where: { normTitle.contains($0) }) { continue }
+            if isSeries && containsEpisodeRange(in: normTitle) { continue }
+
+            if isForeignShow && foreignRemakeMarkers.contains(where: { normTitle.contains($0) }) {
                 continue
             }
 
-            // 2. Отсекаем ролики неверной длительности
-            guard durationRange.contains(item.durationSeconds) else {
-                continue
+            guard durationRange.contains(item.durationSeconds) else { continue }
+
+            let ruMatch = matchTitle(videoNormTitle: normTitle, expectedTitle: title)
+            let origMatch = matchTitle(videoNormTitle: normTitle, expectedTitle: originalTitle)
+            let titleScore = max(ruMatch.score, origMatch.score)
+            guard ruMatch.matched || origMatch.matched else { continue }
+
+            let mentionedYears = extractYears(from: normTitle)
+            var yearBonus = 0
+            if let expYear = expectedYearInt, !mentionedYears.isEmpty {
+                if isSeries {
+                    if mentionedYears.allSatisfy({ $0 < expYear - 1 }) { continue }
+                    if season == 1 && mentionedYears.allSatisfy({ $0 > expYear + 2 }) { continue }
+                    if mentionedYears.contains(where: { abs($0 - expYear) <= 1 }) { yearBonus = 25 }
+                } else {
+                    if !mentionedYears.contains(where: { abs($0 - expYear) <= 1 }) { continue }
+                    yearBonus = 30
+                }
             }
 
-            // 3. Проверяем совпадение по названию фильма / сериала
-            let ruMatchCount = titleWords.filter { lowerTitle.contains($0) }.count
-            let origMatchCount = originalWords.filter { lowerTitle.contains($0) }.count
-            let bestWordMatches = max(ruMatchCount, origMatchCount)
+            let parsed = extractSeasonAndEpisode(from: normTitle)
+            var score = titleScore + yearBonus
 
-            // Должно совпасть хотя бы одно значимое слово из названия
-            if !titleWords.isEmpty && bestWordMatches == 0 {
-                continue
-            }
-
-            var score = bestWordMatches * 20
-
-            // 4. Для сериалов и аниме проверяем номер серии и сезона
             if isSeries {
-                let hasEpisode = matchesEpisode(in: lowerTitle, episode: episode)
-                let hasSeason = matchesSeason(in: lowerTitle, season: season)
-                if hasEpisode { score += 35 }
-                if hasSeason { score += 20 }
-                // Если в заголовке явно указана другая серия — понижаем приоритет
-                if !hasEpisode { score -= 20 }
+                guard parsed.episodes == [episode] else { continue }
+                score += 100
+
+                if !parsed.seasons.isEmpty {
+                    guard parsed.seasons == [season] else { continue }
+                    score += 60
+                } else {
+                    guard season == 1 else { continue }
+                    score += 15
+                }
+            } else {
+                if !parsed.episodes.isEmpty || !parsed.seasons.isEmpty { continue }
             }
 
-            // 5. Бонус за совпадение озвучки
-            if voWords.contains(where: { lowerTitle.contains($0) }) {
+            if !voWords.isEmpty && voWords.contains(where: { normTitle.contains($0) }) {
+                score += 25
+            }
+
+            if item.sourceName == "VK Видео" && isSeries {
                 score += 15
-            }
-
-            // 6. Небольшой бонус за полнометражность
-            if item.durationSeconds > durationRange.lowerBound + 600 {
-                score += 5
             }
 
             scored.append(
@@ -186,6 +359,7 @@ enum AutoStreamResolver {
                     title: item.title,
                     durationSeconds: item.durationSeconds,
                     embedURL: item.embedURL,
+                    directStreamURL: nil,
                     score: score
                 )
             )
@@ -197,35 +371,118 @@ enum AutoStreamResolver {
         }
     }
 
-    private static func extractKeywords(from text: String) -> [String] {
-        text.lowercased()
+    private static func normalize(_ text: String) -> String {
+        text.lowercased().replacingOccurrences(of: "ё", with: "е")
+    }
+
+    private static func tokenize(_ normalized: String) -> [String] {
+        normalized
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { $0.count >= 3 }
+            .filter { !$0.isEmpty }
     }
 
-    private static func matchesEpisode(in text: String, episode: Int) -> Bool {
-        let patterns = [
-            "\(episode) серия", "серия \(episode)",
-            "\(episode) эпизод", "эпизод \(episode)",
-            "e\(episode)", "e0\(episode)", "ep\(episode)", "ep \(episode)"
-        ]
-        return patterns.contains { text.contains($0) }
+    private static func significantTokens(from text: String) -> [String] {
+        let all = tokenize(normalize(text))
+        let filtered = all.filter { $0.count >= 2 && !stopWords.contains($0) }
+        return filtered.isEmpty ? all : filtered
     }
 
-    private static func matchesSeason(in text: String, season: Int) -> Bool {
-        let patterns = [
-            "\(season) сезон", "сезон \(season)",
-            "s\(season)", "s0\(season)"
-        ]
-        return patterns.contains { text.contains($0) }
+    private static func matchTitle(videoNormTitle: String, expectedTitle: String) -> (matched: Bool, score: Int) {
+        let expectedNorm = normalize(expectedTitle).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expectedNorm.isEmpty else { return (false, 0) }
+
+        let videoTokens = tokenize(videoNormTitle)
+        let expectedTokens = significantTokens(from: expectedNorm)
+        guard !expectedTokens.isEmpty else { return (false, 0) }
+
+        let videoJoined = " " + videoTokens.joined(separator: " ") + " "
+        let expectedJoined = " " + tokenize(expectedNorm).joined(separator: " ") + " "
+        if videoJoined.contains(expectedJoined) {
+            return (true, 80 + expectedTokens.count * 10)
+        }
+
+        var matchedCount = 0
+        for expectedWord in expectedTokens {
+            let wordMatched = videoTokens.contains { token in
+                if token == expectedWord { return true }
+                if expectedWord.count >= 5 && token.count >= 5 {
+                    let stemLen = max(4, expectedWord.count - 2)
+                    let stem = String(expectedWord.prefix(stemLen))
+                    if token.hasPrefix(stem) && abs(token.count - expectedWord.count) <= 2 {
+                        return true
+                    }
+                }
+                return false
+            }
+            if wordMatched { matchedCount += 1 }
+        }
+
+        let requiredCount = expectedTokens.count <= 3
+            ? expectedTokens.count
+            : Int(ceil(Double(expectedTokens.count) * 0.8))
+
+        guard matchedCount >= requiredCount else { return (false, 0) }
+        return (true, 40 + matchedCount * 15)
+    }
+
+    private static func extractYears(from text: String) -> [Int] {
+        guard let yearRegex else { return [] }
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        return yearRegex.matches(in: text, range: fullRange).compactMap { match in
+            guard let r = Range(match.range(at: 1), in: text) else { return nil }
+            return Int(text[r])
+        }
+    }
+
+    private static func extractSeasonAndEpisode(from text: String) -> (seasons: Set<Int>, episodes: Set<Int>) {
+        var seasons = Set<Int>()
+        var episodes = Set<Int>()
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+
+        func parseInt(_ match: NSTextCheckingResult, group: Int) -> Int? {
+            guard group < match.numberOfRanges,
+                  let r = Range(match.range(at: group), in: text) else { return nil }
+            return Int(text[r])
+        }
+
+        for regex in [sxeRegex, xFormatRegex].compactMap({ $0 }) {
+            for match in regex.matches(in: text, range: fullRange) {
+                if let s = parseInt(match, group: 1), s > 0, s <= 50 { seasons.insert(s) }
+                if let e = parseInt(match, group: 2), e > 0, e < 1900 { episodes.insert(e) }
+            }
+        }
+        for regex in [seasonBeforeRegex, seasonAfterRegex].compactMap({ $0 }) {
+            for match in regex.matches(in: text, range: fullRange) {
+                if let s = parseInt(match, group: 1), s > 0, s <= 50 { seasons.insert(s) }
+            }
+        }
+        for regex in [episodeBeforeRegex, episodeAfterRegex].compactMap({ $0 }) {
+            for match in regex.matches(in: text, range: fullRange) {
+                if let e = parseInt(match, group: 1), e > 0, e < 1900 { episodes.insert(e) }
+            }
+        }
+
+        return (seasons, episodes)
+    }
+
+    private static func containsEpisodeRange(in text: String) -> Bool {
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        for regex in [episodeRangeRegex, episodeRangeAfterRegex].compactMap({ $0 }) {
+            for match in regex.matches(in: text, range: fullRange) {
+                if let r1 = Range(match.range(at: 1), in: text),
+                   let r2 = Range(match.range(at: 2), in: text),
+                   let a = Int(text[r1]), let b = Int(text[r2]),
+                   a < b && b < 1900 {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     // MARK: - RuTube API
 
-    private struct RuTubeResponse: Decodable {
-        let results: [RuTubeItem]?
-    }
-
+    private struct RuTubeResponse: Decodable { let results: [RuTubeItem]? }
     private struct RuTubeItem: Decodable {
         let id: String
         let title: String
@@ -258,6 +515,7 @@ enum AutoStreamResolver {
                     title: item.title,
                     durationSeconds: item.duration ?? 0,
                     embedURL: embedURL,
+                    directStreamURL: nil,
                     score: 0
                 )
             }
@@ -266,7 +524,7 @@ enum AutoStreamResolver {
         }
     }
 
-    // MARK: - VK Video API (подключается автоматически, если указан vkAccessToken)
+    // MARK: - VK Video API
 
     private struct VKResponse: Decodable {
         let response: VKBody?
@@ -302,6 +560,7 @@ enum AutoStreamResolver {
                     title: item.title ?? query,
                     durationSeconds: item.duration ?? 0,
                     embedURL: embedURL,
+                    directStreamURL: nil,
                     score: 0
                 )
             }

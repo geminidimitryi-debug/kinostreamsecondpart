@@ -13,57 +13,75 @@ final class PlayerSettings {
         static let autoPlayNextEpisode = "kp_autoPlayNextEpisode"
         static let outroDurationSeconds = "kp_outroDurationSeconds"
         static let tmdbApiKey = "kp_tmdbApiKey"
+        static let vkAccessToken = "kp_vkAccessToken"
+        static let defaultSourceRaw = "kp_defaultSourceRaw"
+        static let githubRepo = "kp_githubRepo"
+        static let githubToken = "kp_githubToken"
     }
 
     var skipIntroEnabled: Bool {
         didSet { UserDefaults.standard.set(skipIntroEnabled, forKey: Keys.skipIntroEnabled) }
     }
-
     var autoSkipIntro: Bool {
         didSet { UserDefaults.standard.set(autoSkipIntro, forKey: Keys.autoSkipIntro) }
     }
-
     var introDurationSeconds: Int {
         didSet { UserDefaults.standard.set(introDurationSeconds, forKey: Keys.introDurationSeconds) }
     }
-
     var skipOutroEnabled: Bool {
         didSet { UserDefaults.standard.set(skipOutroEnabled, forKey: Keys.skipOutroEnabled) }
     }
-
     var autoPlayNextEpisode: Bool {
         didSet { UserDefaults.standard.set(autoPlayNextEpisode, forKey: Keys.autoPlayNextEpisode) }
     }
-
     var outroDurationSeconds: Int {
         didSet { UserDefaults.standard.set(outroDurationSeconds, forKey: Keys.outroDurationSeconds) }
     }
-
     var tmdbApiKey: String {
         didSet { UserDefaults.standard.set(tmdbApiKey, forKey: Keys.tmdbApiKey) }
+    }
+    var vkAccessToken: String {
+        didSet { UserDefaults.standard.set(vkAccessToken, forKey: Keys.vkAccessToken) }
+    }
+    var defaultSourceRaw: String {
+        didSet { UserDefaults.standard.set(defaultSourceRaw, forKey: Keys.defaultSourceRaw) }
+    }
+    var githubRepo: String {
+        didSet { UserDefaults.standard.set(githubRepo, forKey: Keys.githubRepo) }
+    }
+    var githubToken: String {
+        didSet { UserDefaults.standard.set(githubToken, forKey: Keys.githubToken) }
+    }
+
+    var defaultSource: MediaSourcePreference {
+        get { MediaSourcePreference(rawValue: defaultSourceRaw) ?? .auto }
+        set { defaultSourceRaw = newValue.rawValue }
     }
 
     var effectiveTMDBKey: String {
         let local = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !local.isEmpty { return local }
-        return SourcesConfig.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return local.isEmpty ? SourcesConfig.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines) : local
+    }
+
+    var effectiveVKToken: String {
+        let local = vkAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        return local.isEmpty ? SourcesConfig.vkAccessToken.trimmingCharacters(in: .whitespacesAndNewlines) : local
     }
 
     private init() {
         let defaults = UserDefaults.standard
-
         self.skipIntroEnabled = defaults.object(forKey: Keys.skipIntroEnabled) as? Bool ?? true
         self.autoSkipIntro = defaults.object(forKey: Keys.autoSkipIntro) as? Bool ?? false
-
         let savedIntro = defaults.integer(forKey: Keys.introDurationSeconds)
         self.introDurationSeconds = savedIntro > 0 ? savedIntro : 85
-
         self.skipOutroEnabled = defaults.object(forKey: Keys.skipOutroEnabled) as? Bool ?? true
         self.autoPlayNextEpisode = defaults.object(forKey: Keys.autoPlayNextEpisode) as? Bool ?? false
-
         let savedOutro = defaults.integer(forKey: Keys.outroDurationSeconds)
         self.outroDurationSeconds = savedOutro > 0 ? savedOutro : 90
-
         self.tmdbApiKey = defaults.string(forKey: Keys.tmdbApiKey) ?? ""
+        self.vkAccessToken = defaults.string(forKey: Keys.vkAccessToken) ?? ""
+        self.defaultSourceRaw = defaults.string(forKey: Keys.defaultSourceRaw) ?? "auto"
+        self.githubRepo = defaults.string(forKey: Keys.githubRepo) ?? ""
+        self.githubToken = defaults.string(forKey: Keys.githubToken) ?? ""
     }
 }

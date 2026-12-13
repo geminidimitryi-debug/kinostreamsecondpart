@@ -19,14 +19,18 @@ struct DirectLegalMovie: Identifiable, Hashable, Sendable {
 }
 
 enum SourcesConfig {
-    /// Бесплатный API-ключ v3 с themoviedb.org — нужен, чтобы названия и описания
-    /// зарубежных сериалов и всех серий были на русском.
+    /// Бесплатный API-ключ v3 с themoviedb.org (необязательно).
     static let tmdbApiKey: String = ""
 
-    /// Пользовательский access_token VK (с правом video) — если вставить,
-    /// автоподбор будет искать и на VK Видео, и на RuTube. Без него работает RuTube.
+    /// Пользовательский access_token VK с правом video (необязательно).
     static let vkAccessToken: String = ""
 
-    /// Прямые .m3u8 / .mp4 потоки (открываются в CustomApplePlayerView).
+    /// Твой GitHub-репозиторий для приёма репортов из плеера (формат: "твой_логин/KinoStream").
+    static let developerGithubRepo: String = ""
+
+    /// GitHub Fine-grained Token с правом "Issues: Read and Write" для отправки репортов.
+    static let developerGithubToken: String = ""
+
+    /// Прямые .m3u8 / .mp4 потоки.
     static let directMovies: [DirectLegalMovie] = []
 }

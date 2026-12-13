@@ -7,6 +7,25 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                // MARK: - Источники (VK и RuTube)
+                Section {
+                    Picker("Источник по умолчанию", selection: $settings.defaultSource) {
+                        ForEach(MediaSourcePreference.allCases) { pref in
+                            Text(pref.title).tag(pref)
+                        }
+                    }
+
+                    SecureField("VK Access Token (необязательно)", text: $settings.vkAccessToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(.white)
+                } header: {
+                    Text("Источники видео")
+                } footer: {
+                    Text("Для любого сериала площадку (VK или RuTube) можно переключить отдельно кнопкой 🚩 прямо в плеере.")
+                }
+                .listRowBackground(KPTheme.surface)
+
                 // MARK: - Заставки
                 Section {
                     Toggle("Показывать «Пропустить заставку»", isOn: $settings.skipIntroEnabled)
@@ -41,8 +60,6 @@ struct SettingsView: View {
                     }
                 } header: {
                     Text("Заставки (Интро)")
-                } footer: {
-                    Text("При включённом автопропуске плеер автоматически перемотает начало серии на заданное время.")
                 }
                 .listRowBackground(KPTheme.surface)
 
@@ -80,8 +97,6 @@ struct SettingsView: View {
                     }
                 } header: {
                     Text("Концовки и следующая серия")
-                } footer: {
-                    Text("В конце серии появится кнопка «Следующая серия». При включённом автопереходе следующая серия запустится через 5 секунд.")
                 }
                 .listRowBackground(KPTheme.surface)
 
@@ -108,8 +123,6 @@ struct SettingsView: View {
                     }
                 } header: {
                     Text("Русский каталог (TMDB)")
-                } footer: {
-                    Text("Даже без ключа названия и жанры переводятся автоматически. Бесплатный ключ с themoviedb.org добавит официальные русские описания и названия каждой серии.")
                 }
                 .listRowBackground(KPTheme.surface)
             }

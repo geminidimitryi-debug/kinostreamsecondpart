@@ -8,6 +8,6 @@ struct KinoStreamApp: App {
             MainTabView()
                 .preferredColorScheme(.dark)
         }
-        .modelContainer(for: WatchHistoryItem.self)
+        .modelContainer(for: [WatchHistoryItem.self, MediaModerationRule.self])
     }
 }

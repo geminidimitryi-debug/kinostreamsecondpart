@@ -5,10 +5,11 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
     let url: URL
     let startTimeSeconds: Double
     let seekCommand: SeekCommand?
+    var onDirectStreamFound: ((URL) -> Void)? = nil
     let onProgress: (Double, Double) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onProgress: onProgress)
+        Coordinator(onDirectStreamFound: onDirectStreamFound, onProgress: onProgress)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -21,6 +22,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         let userContentController = WKUserContentController()
         let weakHandler = WeakScriptMessageHandler(delegate: context.coordinator)
         userContentController.add(weakHandler, name: "videoProgress")
+        userContentController.add(weakHandler, name: "directStream")
 
         let scriptSource = """
         (function() {
@@ -29,12 +31,18 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 a[href*="rutube.ru"],
                 [class*="logo"],
                 [class*="Logo"],
+                [class*="topBar"],
+                [class*="top-bar"],
                 [class*="header"],
                 [class*="Header"],
                 [class*="watermark"],
                 [class*="Watermark"],
                 [class*="share"],
-                [class*="Share"] {
+                [class*="Share"],
+                [class*="watchLater"],
+                [class*="watch-later"],
+                [class*="title"],
+                [class*="Title"] {
                     display: none !important;
                     opacity: 0 !important;
                     pointer-events: none !important;
@@ -74,6 +82,14 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 v.setAttribute('playsinline', '');
                 v.setAttribute('webkit-playsinline', '');
 
+                const src = v.currentSrc || v.src || '';
+                if (src && !src.startsWith('blob:') && (src.includes('.m3u8') || src.includes('.mp4'))) {
+                    if (!v.dataset.kpNotified) {
+                        v.dataset.kpNotified = '1';
+                        window.webkit.messageHandlers.directStream.postMessage(src);
+                    }
+                }
+
                 if (!autoPlayed && v.paused) {
                     const p = v.play();
                     if (p && p.then) {
@@ -108,7 +124,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 });
             }
 
-            setInterval(tryStartAndHook, 800);
+            setInterval(tryStartAndHook, 700);
         })();
         """
 
@@ -162,6 +178,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "videoProgress")
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "directStream")
     }
 
     private func preparedURL(from rawURL: URL) -> URL {
@@ -176,10 +193,12 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler {
+        let onDirectStreamFound: ((URL) -> Void)?
         let onProgress: (Double, Double) -> Void
         var lastSeekCommandId: UUID?
 
-        init(onProgress: @escaping (Double, Double) -> Void) {
+        init(onDirectStreamFound: ((URL) -> Void)?, onProgress: @escaping (Double, Double) -> Void) {
+            self.onDirectStreamFound = onDirectStreamFound
             self.onProgress = onProgress
         }
 
@@ -193,6 +212,15 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "directStream",
+               let urlStr = message.body as? String,
+               let streamURL = URL(string: urlStr) {
+                DispatchQueue.main.async {
+                    self.onDirectStreamFound?(streamURL)
+                }
+                return
+            }
+
             guard message.name == "videoProgress",
                   let body = message.body as? [String: Double],
                   let current = body["currentTime"],
