@@ -3,47 +3,192 @@ import SwiftData
 
 struct HomeView: View {
     @State private var aggregator = SearchAggregator.shared
+    @State private var selectedCategory: HomeCategory = .movies
+    @State private var activePlayback: PlaybackRequest?
+    @State private var selectedDetailMedia: MediaSearchResult?
+
     @Query(sort: \WatchHistoryItem.lastWatchedAt, order: .reverse)
-    private var history: [WatchHistoryItem]
+    private var rawHistory: [WatchHistoryItem]
+
+    /// Показываем по одной (самой свежей) записи на каждый сериал или фильм
+    private var uniqueHistory: [WatchHistoryItem] {
+        var seen = Set<String>()
+        return rawHistory.filter { seen.insert($0.normalizedMediaKey).inserted }
+    }
+
+    private var currentShelves: [MediaShelf] {
+        aggregator.shelves(for: selectedCategory)
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    // 1. Hero-баннер
-                    if let hero = aggregator.featuredItems.first {
-                        heroBanner(for: hero)
+                VStack(alignment: .leading, spacing: 24) {
+                    // 1. Главный блок: Продолжить самый последний просмотр (без «Атаки титанов» и прыжка под часы)
+                    if let latest = uniqueHistory.first {
+                        continueHeroBanner(for: latest)
+                    } else if let firstCatalogItem = currentShelves.first?.items.first {
+                        catalogHeroBanner(for: firstCatalogItem)
+                    } else {
+                        heroSkeleton
                     }
 
-                    // 2. Продолжить просмотр
-                    if !history.isEmpty {
+                    // 2. Горизонтальная лента остальных недосмотренных тайтлов
+                    if uniqueHistory.count > 1 {
                         continueWatchingSection
                     }
 
-                    // 3. Популярное сейчас
-                    if !aggregator.featuredItems.isEmpty {
-                        featuredCarousel
+                    // 3. Переключатель разделов: Фильмы / Сериалы / Аниме
+                    categoryTabsBar
+
+                    // 4. Подборки по поджанрам
+                    if aggregator.isLoading(selectedCategory) && currentShelves.isEmpty {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                                .tint(KPTheme.accentOrange)
+                            Text("Загружаем подборки...")
+                                .font(.caption)
+                                .foregroundStyle(KPTheme.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 60)
+                    } else {
+                        ForEach(currentShelves) { shelf in
+                            shelfCarousel(shelf)
+                        }
                     }
                 }
-                .padding(.bottom, 32)
+                .padding(.bottom, 36)
             }
             .background(KPTheme.background)
             .ignoresSafeArea(edges: .top)
+            .navigationDestination(item: $selectedDetailMedia) { media in
+                MediaDetailView(media: media)
+            }
+            .fullScreenCover(item: $activePlayback) { request in
+                UniversalPlayerView(request: request)
+            }
             .task {
-                await aggregator.loadFeatured()
+                await aggregator.loadHomeCategory(.movies)
+            }
+            .task(id: selectedCategory) {
+                await aggregator.loadHomeCategory(selectedCategory)
             }
         }
     }
 
-    private func heroBanner(for item: MediaSearchResult) -> some View {
+    // MARK: - Hero: Продолжить последний просмотр
+
+    private func continueHeroBanner(for entry: WatchHistoryItem) -> some View {
         ZStack(alignment: .bottom) {
-            KPPosterImage(url: item.backdropURL ?? item.posterURL, cornerRadius: 0)
-                .frame(height: 460)
+            KPPosterImage(url: entry.backdropURL ?? entry.posterURL, cornerRadius: 0)
+                .frame(height: 440)
                 .clipped()
 
             LinearGradient(
-                colors: [.clear, KPTheme.background.opacity(0.65), KPTheme.background],
-                startPoint: .center,
+                colors: [
+                    KPTheme.background.opacity(0.35),
+                    KPTheme.background.opacity(0.55),
+                    KPTheme.background
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            VStack(spacing: 10) {
+                Text("ПРОДОЛЖИТЬ ПРОСМОТР")
+                    .font(.caption2.weight(.heavy))
+                    .tracking(1.2)
+                    .foregroundStyle(KPTheme.accentOrangeLight)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(KPTheme.accentOrange.opacity(0.18), in: Capsule())
+
+                Text(entry.title)
+                    .font(.system(size: 30, weight: .black))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+
+                HStack(spacing: 6) {
+                    if entry.isSeries {
+                        Text("Сезон \(entry.season), Серия \(entry.episode)")
+                        Text("•")
+                    }
+                    Text(entry.voiceoverName)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.9))
+
+                // Тайминг и прогресс-бар
+                VStack(spacing: 6) {
+                    HStack {
+                        Text("Остановились на \(entry.formattedTimecode)")
+                        Spacer()
+                        Text(entry.subtitleText)
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(KPTheme.textSecondary)
+
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.white.opacity(0.2))
+                            Capsule()
+                                .fill(KPTheme.orangeGradient)
+                                .frame(width: max(6, geo.size.width * entry.progress))
+                        }
+                    }
+                    .frame(height: 4)
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 2)
+
+                HStack(spacing: 12) {
+                    Button {
+                        activePlayback = entry.toPlaybackRequest()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "play.fill")
+                            Text("Продолжить")
+                        }
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(KPTheme.orangeGradient)
+                        .clipShape(Capsule())
+                    }
+
+                    Button {
+                        selectedDetailMedia = entry.toMediaSearchResult()
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(width: 50, height: 50)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                }
+                .padding(.top, 6)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+        }
+    }
+
+    private func catalogHeroBanner(for item: MediaSearchResult) -> some View {
+        ZStack(alignment: .bottom) {
+            KPPosterImage(url: item.backdropURL ?? item.posterURL, cornerRadius: 0)
+                .frame(height: 440)
+                .clipped()
+
+            LinearGradient(
+                colors: [
+                    KPTheme.background.opacity(0.3),
+                    KPTheme.background.opacity(0.65),
+                    KPTheme.background
+                ],
+                startPoint: .top,
                 endPoint: .bottom
             )
 
@@ -58,12 +203,13 @@ struct HomeView: View {
                 .foregroundStyle(.white.opacity(0.85))
 
                 Text(item.title)
-                    .font(.system(size: 32, weight: .black))
+                    .font(.system(size: 30, weight: .black))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
+                    .lineLimit(2)
 
-                NavigationLink {
-                    MediaDetailView(media: item)
+                Button {
+                    selectedDetailMedia = item
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "play.fill")
@@ -79,29 +225,52 @@ struct HomeView: View {
                 .padding(.top, 4)
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 12)
+            .padding(.bottom, 16)
         }
     }
 
+    private var heroSkeleton: some View {
+        ZStack {
+            LinearGradient(
+                colors: [KPTheme.surface, KPTheme.background],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            ProgressView()
+                .tint(KPTheme.accentOrange)
+        }
+        .frame(height: 440)
+    }
+
+    // MARK: - Продолжить просмотр (остальные тайтлы)
+
     private var continueWatchingSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Продолжить просмотр")
+            Text("Вы недавно смотрели")
                 .font(.title3.bold())
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
-                    ForEach(history) { entry in
-                        if let media = aggregator.featuredItems.first(where: { $0.normalizedKey == entry.normalizedMediaKey }) {
-                            NavigationLink {
-                                MediaDetailView(media: media)
-                            } label: {
-                                continueCard(entry)
-                            }
-                            .buttonStyle(.plain)
-                        } else {
+                    ForEach(Array(uniqueHistory.dropFirst())) { entry in
+                        Button {
+                            activePlayback = entry.toPlaybackRequest()
+                        } label: {
                             continueCard(entry)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                activePlayback = entry.toPlaybackRequest()
+                            } label: {
+                                Label("Продолжить с \(entry.formattedTimecode)", systemImage: "play.fill")
+                            }
+                            Button {
+                                selectedDetailMedia = entry.toMediaSearchResult()
+                            } label: {
+                                Label("Открыть карточку", systemImage: "info.circle")
+                            }
                         }
                     }
                 }
@@ -113,10 +282,9 @@ struct HomeView: View {
     private func continueCard(_ entry: WatchHistoryItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
-                KPPosterImage(url: entry.posterURL, cornerRadius: 10)
+                KPPosterImage(url: entry.backdropURL ?? entry.posterURL, cornerRadius: 10)
                     .frame(width: 210, height: 120)
 
-                // Прогресс-бар в стиле Кинопоиска
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Rectangle().fill(.white.opacity(0.25))
@@ -135,7 +303,7 @@ struct HomeView: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
 
-            Text(entry.subtitleText)
+            Text("\(entry.subtitleText) • \(entry.voiceoverName)")
                 .font(.caption)
                 .foregroundStyle(KPTheme.textSecondary)
                 .lineLimit(1)
@@ -143,18 +311,45 @@ struct HomeView: View {
         .frame(width: 210)
     }
 
-    private var featuredCarousel: some View {
+    // MARK: - Переключатель разделов (Фильмы / Сериалы / Аниме)
+
+    private var categoryTabsBar: some View {
+        HStack(spacing: 10) {
+            ForEach(HomeCategory.allCases) { category in
+                let isSelected = (category == selectedCategory)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        selectedCategory = category
+                    }
+                } label: {
+                    Text(category.rawValue)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(isSelected ? .white : KPTheme.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(isSelected ? KPTheme.accentOrange : KPTheme.surface)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    // MARK: - Карусель поджанра
+
+    private func shelfCarousel(_ shelf: MediaShelf) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Популярное сейчас")
+            Text(shelf.title)
                 .font(.title3.bold())
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
-                    ForEach(aggregator.featuredItems) { item in
-                        NavigationLink {
-                            MediaDetailView(media: item)
+                    ForEach(shelf.items) { item in
+                        Button {
+                            selectedDetailMedia = item
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ZStack(alignment: .topLeading) {

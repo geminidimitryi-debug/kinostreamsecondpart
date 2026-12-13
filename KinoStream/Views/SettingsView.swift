@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @State private var settings = PlayerSettings.shared
+    @State private var savedHint = false
 
     var body: some View {
         NavigationStack {
@@ -80,7 +81,35 @@ struct SettingsView: View {
                 } header: {
                     Text("Концовки и следующая серия")
                 } footer: {
-                    Text("В конце серии появится кнопка «Следующая серия». Если включён автопереход, следующая серия запустится автоматически через 5 секунд.")
+                    Text("В конце серии появится кнопка «Следующая серия». При включённом автопереходе следующая серия запустится через 5 секунд.")
+                }
+                .listRowBackground(KPTheme.surface)
+
+                // MARK: - Каталог TMDB
+                Section {
+                    TextField("API-ключ TMDB v3 (необязательно)", text: $settings.tmdbApiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(.white)
+
+                    Button {
+                        savedHint = true
+                        Task {
+                            await SearchAggregator.shared.reloadAllCategories()
+                        }
+                    } label: {
+                        HStack {
+                            Text(savedHint ? "Каталог обновлён" : "Применить и обновить каталог")
+                                .foregroundStyle(KPTheme.accentOrangeLight)
+                            Spacer()
+                            Image(systemName: "arrow.clockwise")
+                                .foregroundStyle(KPTheme.accentOrange)
+                        }
+                    }
+                } header: {
+                    Text("Русский каталог (TMDB)")
+                } footer: {
+                    Text("Даже без ключа названия и жанры переводятся автоматически. Бесплатный ключ с themoviedb.org добавит официальные русские описания и названия каждой серии.")
                 }
                 .listRowBackground(KPTheme.surface)
             }

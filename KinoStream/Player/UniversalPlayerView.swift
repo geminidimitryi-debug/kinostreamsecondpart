@@ -17,6 +17,8 @@ struct UniversalPlayerView: View {
     @State private var currentSeconds: Double
     @State private var totalDuration: Double = 0
 
+    @State private var loadedVoiceovers: [VoiceoverOption]
+
     @State private var isResolving = false
     @State private var resolvedVideos: [ResolvedVideo] = []
     @State private var selectedVideoIndex = 0
@@ -37,6 +39,7 @@ struct UniversalPlayerView: View {
         _currentStreamURL = State(initialValue: request.streamURL)
         _currentIsDirectStream = State(initialValue: request.isDirectStream)
         _currentSeconds = State(initialValue: request.startTimeSeconds)
+        _loadedVoiceovers = State(initialValue: request.allVoiceovers)
     }
 
     private var currentContentKey: String {
@@ -54,15 +57,14 @@ struct UniversalPlayerView: View {
     }
 
     private var subtitle: String {
-        let src = activeVideo?.sourceName ?? request.providerName
         if request.media.isSeries {
-            return "С\(currentSeason) Э\(currentEpisode) • \(currentVoiceoverName) • \(src)"
+            return "С\(currentSeason) Э\(currentEpisode) • \(currentVoiceoverName)"
         }
-        return "\(currentVoiceoverName) • \(src)"
+        return currentVoiceoverName
     }
 
     private var currentEpisodeVoiceovers: [VoiceoverStreamOption] {
-        let mapped: [VoiceoverStreamOption] = request.allVoiceovers.compactMap { vo in
+        let mapped: [VoiceoverStreamOption] = loadedVoiceovers.compactMap { vo in
             let s = vo.seasons.first(where: { $0.id == currentSeason }) ?? vo.seasons.first
             let ep = s?.episodes.first(where: { $0.id == currentEpisode }) ?? s?.episodes.first
             guard let ep else { return nil }
@@ -78,7 +80,7 @@ struct UniversalPlayerView: View {
 
     private var nextEpisodeTarget: (season: Int, episode: EpisodeOption)? {
         guard request.media.isSeries,
-              let vo = request.allVoiceovers.first(where: { $0.name == currentVoiceoverName }) ?? request.allVoiceovers.first else {
+              let vo = loadedVoiceovers.first(where: { $0.name == currentVoiceoverName }) ?? loadedVoiceovers.first else {
             return nil
         }
 
@@ -129,50 +131,54 @@ struct UniversalPlayerView: View {
                 ) { current, duration in
                     handleProgressUpdate(current: current, duration: duration)
                 }
-            } else if isResolving {
-                VStack(spacing: 14) {
-                    ProgressView()
-                        .tint(KPTheme.accentOrange)
-                        .scaleEffect(1.3)
-                    Text("Ищем полную версию без реакций и трейлеров...")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let video = activeVideo {
-                AdBlockWebPlayerView(
-                    url: video.embedURL,
-                    startTimeSeconds: currentSeconds,
-                    seekCommand: seekCommand
-                ) { current, duration in
-                    handleProgressUpdate(current: current, duration: duration)
-                }
-                .id("\(video.id)_\(currentSeason)_\(currentEpisode)")
-                .ignoresSafeArea()
             } else {
-                VStack(spacing: 14) {
-                    Image(systemName: "film.stack")
-                        .font(.system(size: 42))
-                        .foregroundStyle(KPTheme.accentOrange)
-                    Text("Полное видео не найдено")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                    Text("Попробуйте выбрать другую озвучку в верхнем меню.")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.75))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 36)
+                // Единая неперекрывающаяся верхняя панель строго НАД видео
+                VStack(spacing: 0) {
+                    nativeHeaderBar
+
+                    ZStack {
+                        Color.black
+
+                        if isResolving {
+                            VStack(spacing: 14) {
+                                ProgressView()
+                                    .tint(KPTheme.accentOrange)
+                                    .scaleEffect(1.3)
+                                Text("Подбираем видео (\(subtitle))...")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white.opacity(0.85))
+                            }
+                        } else if let video = activeVideo {
+                            AdBlockWebPlayerView(
+                                url: video.embedURL,
+                                startTimeSeconds: currentSeconds,
+                                seekCommand: seekCommand
+                            ) { current, duration in
+                                handleProgressUpdate(current: current, duration: duration)
+                            }
+                            .id("\(video.id)_\(currentSeason)_\(currentEpisode)")
+                        } else {
+                            VStack(spacing: 14) {
+                                Image(systemName: "film.stack")
+                                    .font(.system(size: 42))
+                                    .foregroundStyle(KPTheme.accentOrange)
+                                Text("Полное видео не найдено")
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                Text("Попробуйте выбрать другую озвучку в верхнем меню.")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 36)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            // Компактная верхняя капсула (для embed-режима) и оверлеи пропуска/следующей серии
+            // Плавающие уведомления и кнопки «Пропустить заставку» / «Следующая серия»
             VStack {
-                if !currentIsDirectStream {
-                    compactTopPill
-                        .padding(.top, 10)
-                }
-
                 if let banner = statusBannerText {
                     Text(banner)
                         .font(.caption.bold())
@@ -181,7 +187,7 @@ struct UniversalPlayerView: View {
                         .padding(.vertical, 8)
                         .background(.ultraThinMaterial, in: Capsule())
                         .transition(.opacity)
-                        .padding(.top, 8)
+                        .padding(.top, 64)
                 }
 
                 Spacer()
@@ -213,8 +219,13 @@ struct UniversalPlayerView: View {
                         }
                     }
                     .padding(.trailing, 20)
-                    .padding(.bottom, 86)
+                    .padding(.bottom, 74)
                 }
+            }
+        }
+        .task {
+            if loadedVoiceovers.isEmpty {
+                loadedVoiceovers = await SearchAggregator.shared.fetchVoiceovers(for: request.media)
             }
         }
         .task(id: episodeResolveKey) {
@@ -233,16 +244,30 @@ struct UniversalPlayerView: View {
         }
     }
 
-    private var compactTopPill: some View {
-        HStack(spacing: 12) {
+    private var nativeHeaderBar: some View {
+        HStack(spacing: 10) {
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(KPTheme.surface, in: Circle())
             }
 
+            VStack(alignment: .leading, spacing: 1) {
+                Text(request.media.title)
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(KPTheme.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
             if currentEpisodeVoiceovers.count > 1 {
-                Divider().frame(height: 14).overlay(.white.opacity(0.25))
                 Menu {
                     ForEach(currentEpisodeVoiceovers) { option in
                         Button {
@@ -260,13 +285,15 @@ struct UniversalPlayerView: View {
                         Image(systemName: "waveform")
                         Text(currentVoiceoverName).lineLimit(1)
                     }
-                    .font(.caption.bold())
+                    .font(.caption2.bold())
                     .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(KPTheme.surface, in: Capsule())
                 }
             }
 
             if resolvedVideos.count > 1 {
-                Divider().frame(height: 14).overlay(.white.opacity(0.25))
                 Menu {
                     ForEach(Array(resolvedVideos.enumerated()), id: \.element.id) { index, video in
                         Button {
@@ -282,23 +309,27 @@ struct UniversalPlayerView: View {
                     }
                 } label: {
                     Text("\(selectedVideoIndex + 1)/\(resolvedVideos.count)")
-                        .font(.caption.bold())
+                        .font(.caption2.bold())
                         .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(KPTheme.surface, in: Capsule())
                 }
             }
 
             if let next = nextEpisodeTarget {
-                Divider().frame(height: 14).overlay(.white.opacity(0.25))
                 Button { goToNextEpisode(next) } label: {
                     Image(systemName: "forward.end.fill")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(KPTheme.surface, in: Circle())
                 }
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background(KPTheme.background)
     }
 
     private func nextEpisodeCard(next: (season: Int, episode: EpisodeOption)) -> some View {
@@ -445,7 +476,13 @@ struct UniversalPlayerView: View {
                 contentKey: key,
                 normalizedMediaKey: request.media.normalizedKey,
                 title: request.media.title,
+                originalTitle: request.media.originalTitle,
+                year: request.media.year,
+                rating: request.media.rating,
+                genre: request.media.genre,
+                descriptionText: request.media.description,
                 posterURLString: request.media.posterURL?.absoluteString,
+                backdropURLString: request.media.backdropURL?.absoluteString,
                 isSeries: request.media.isSeries,
                 season: currentSeason,
                 episode: currentEpisode,

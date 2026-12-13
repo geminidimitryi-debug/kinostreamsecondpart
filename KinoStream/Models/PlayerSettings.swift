@@ -12,6 +12,7 @@ final class PlayerSettings {
         static let skipOutroEnabled = "kp_skipOutroEnabled"
         static let autoPlayNextEpisode = "kp_autoPlayNextEpisode"
         static let outroDurationSeconds = "kp_outroDurationSeconds"
+        static let tmdbApiKey = "kp_tmdbApiKey"
     }
 
     var skipIntroEnabled: Bool {
@@ -38,6 +39,16 @@ final class PlayerSettings {
         didSet { UserDefaults.standard.set(outroDurationSeconds, forKey: Keys.outroDurationSeconds) }
     }
 
+    var tmdbApiKey: String {
+        didSet { UserDefaults.standard.set(tmdbApiKey, forKey: Keys.tmdbApiKey) }
+    }
+
+    var effectiveTMDBKey: String {
+        let local = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !local.isEmpty { return local }
+        return SourcesConfig.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private init() {
         let defaults = UserDefaults.standard
 
@@ -52,5 +63,7 @@ final class PlayerSettings {
 
         let savedOutro = defaults.integer(forKey: Keys.outroDurationSeconds)
         self.outroDurationSeconds = savedOutro > 0 ? savedOutro : 90
+
+        self.tmdbApiKey = defaults.string(forKey: Keys.tmdbApiKey) ?? ""
     }
 }

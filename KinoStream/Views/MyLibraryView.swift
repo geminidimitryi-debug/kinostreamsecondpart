@@ -6,6 +6,9 @@ struct MyLibraryView: View {
     @Query(sort: \WatchHistoryItem.lastWatchedAt, order: .reverse)
     private var history: [WatchHistoryItem]
 
+    @State private var activePlayback: PlaybackRequest?
+    @State private var selectedDetailMedia: MediaSearchResult?
+
     var body: some View {
         NavigationStack {
             Group {
@@ -28,25 +31,43 @@ struct MyLibraryView: View {
                     List {
                         ForEach(history) { item in
                             HStack(spacing: 14) {
-                                KPPosterImage(url: item.posterURL, cornerRadius: 8)
-                                    .frame(width: 56, height: 82)
+                                Button {
+                                    activePlayback = item.toPlaybackRequest()
+                                } label: {
+                                    HStack(spacing: 14) {
+                                        KPPosterImage(url: item.posterURL, cornerRadius: 8)
+                                            .frame(width: 56, height: 82)
 
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(item.title)
-                                        .font(.headline)
-                                        .foregroundStyle(.white)
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text(item.title)
+                                                .font(.headline)
+                                                .foregroundStyle(.white)
+                                                .lineLimit(1)
 
-                                    Text(item.subtitleText)
-                                        .font(.caption)
-                                        .foregroundStyle(KPTheme.accentOrangeLight)
+                                            Text("\(item.subtitleText) • \(item.formattedTimecode)")
+                                                .font(.caption)
+                                                .foregroundStyle(KPTheme.accentOrangeLight)
 
-                                    Text("\(item.providerName) • \(item.voiceoverName)")
-                                        .font(.caption2)
-                                        .foregroundStyle(KPTheme.textSecondary)
+                                            Text(item.voiceoverName)
+                                                .font(.caption2)
+                                                .foregroundStyle(KPTheme.textSecondary)
 
-                                    ProgressView(value: item.progress)
-                                        .tint(KPTheme.accentOrange)
+                                            ProgressView(value: item.progress)
+                                                .tint(KPTheme.accentOrange)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    selectedDetailMedia = item.toMediaSearchResult()
+                                } label: {
+                                    Image(systemName: "chevron.right.circle")
+                                        .font(.title3)
+                                        .foregroundStyle(KPTheme.textSecondary)
+                                }
+                                .buttonStyle(.plain)
                             }
                             .padding(.vertical, 4)
                             .listRowBackground(KPTheme.background)
@@ -60,6 +81,12 @@ struct MyLibraryView: View {
             .background(KPTheme.background)
             .navigationTitle("Моё")
             .navigationBarTitleDisplayMode(.large)
+            .navigationDestination(item: $selectedDetailMedia) { media in
+                MediaDetailView(media: media)
+            }
+            .fullScreenCover(item: $activePlayback) { request in
+                UniversalPlayerView(request: request)
+            }
         }
     }
 

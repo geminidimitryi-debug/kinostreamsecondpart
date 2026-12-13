@@ -5,17 +5,15 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
     let url: URL
     let startTimeSeconds: Double
     let seekCommand: SeekCommand?
-    var onDirectStreamFound: ((URL) -> Void)? = nil
     let onProgress: (Double, Double) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onDirectStreamFound: onDirectStreamFound, onProgress: onProgress)
+        Coordinator(onProgress: onProgress)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        // false заставляет iOS открывать видео с сайта в нативном полноэкранном плеере Apple
-        config.allowsInlineMediaPlayback = false
+        config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -23,64 +21,79 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         let userContentController = WKUserContentController()
         let weakHandler = WeakScriptMessageHandler(delegate: context.coordinator)
         userContentController.add(weakHandler, name: "videoProgress")
-        userContentController.add(weakHandler, name: "directStream")
 
         let scriptSource = """
         (function() {
+            const style = document.createElement('style');
+            style.textContent = `
+                a[href*="rutube.ru"],
+                [class*="logo"],
+                [class*="Logo"],
+                [class*="header"],
+                [class*="Header"],
+                [class*="watermark"],
+                [class*="Watermark"],
+                [class*="share"],
+                [class*="Share"] {
+                    display: none !important;
+                    opacity: 0 !important;
+                    pointer-events: none !important;
+                }
+            `;
+            document.documentElement.appendChild(style);
+
             const adSelectors = [
-                '[class*="ads"]', '[id*="ads"]', '[class*="banner"]',
-                '[class*="popup"]', '[class*="overlay"]', 'iframe[src*="doubleclick"]'
+                'iframe[src*="doubleclick"]',
+                'iframe[src*="googlesyndication"]',
+                'iframe[src*="an.yandex"]',
+                'div[id^="yandex_rtb"]'
             ];
-            function cleanDOM() {
-                adSelectors.forEach(sel => {
-                    document.querySelectorAll(sel).forEach(el => {
-                        if (!el.querySelector('video')) el.style.display = 'none';
-                    });
-                });
-            }
-            setInterval(cleanDOM, 1500);
 
             let sought = false;
+            let autoPlayed = false;
             const startSec = \(Int(startTimeSeconds));
 
-            function checkDirectSrc(v) {
-                if (v.dataset.kpSentStream) return;
-                const raw = v.currentSrc || v.src || (v.querySelector('source') && v.querySelector('source').src) || '';
-                if (!raw || raw.startsWith('blob:')) return;
-                try {
-                    const abs = new URL(raw, window.location.href).href;
-                    if (abs.includes('.m3u8') || abs.includes('.mp4')) {
-                        v.dataset.kpSentStream = '1';
-                        v.pause();
-                        window.webkit.messageHandlers.directStream.postMessage(abs);
-                    }
-                } catch(e) {}
-            }
+            function tryStartAndHook() {
+                adSelectors.forEach(sel => {
+                    document.querySelectorAll(sel).forEach(el => { el.style.display = 'none'; });
+                });
 
-            function hookVideo() {
+                if (!autoPlayed) {
+                    const playBtn = document.querySelector(
+                        'button[aria-label*="Воспроизвести"], button[aria-label*="Play"], [class*="playButton"], [class*="play-button"]'
+                    );
+                    if (playBtn) {
+                        playBtn.click();
+                        autoPlayed = true;
+                    }
+                }
+
                 const v = document.querySelector('video');
                 if (!v) return;
 
-                // Убираем playsinline, чтобы iOS открывал системный полноэкранный плеер Apple
-                v.removeAttribute('playsinline');
-                v.removeAttribute('webkit-playsinline');
+                v.setAttribute('playsinline', '');
+                v.setAttribute('webkit-playsinline', '');
 
-                checkDirectSrc(v);
+                if (!autoPlayed && v.paused) {
+                    const p = v.play();
+                    if (p && p.then) {
+                        p.then(() => { autoPlayed = true; }).catch(() => {});
+                    }
+                }
 
                 if (v.dataset.kpHooked) return;
                 v.dataset.kpHooked = '1';
 
-                v.addEventListener('loadedmetadata', () => {
-                    checkDirectSrc(v);
+                const applySeek = () => {
                     if (!sought && startSec > 3 && v.duration > startSec) {
                         v.currentTime = startSec;
                         sought = true;
                     }
-                });
+                };
 
-                v.addEventListener('play', () => {
-                    checkDirectSrc(v);
-                });
+                v.addEventListener('loadedmetadata', applySeek);
+                v.addEventListener('playing', applySeek);
+                if (v.readyState >= 1) applySeek();
 
                 let lastSent = 0;
                 v.addEventListener('timeupdate', () => {
@@ -94,7 +107,8 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                     }
                 });
             }
-            setInterval(hookVideo, 1000);
+
+            setInterval(tryStartAndHook, 800);
         })();
         """
 
@@ -107,6 +121,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         webView.backgroundColor = .black
         webView.isOpaque = false
         webView.scrollView.backgroundColor = .black
+        webView.scrollView.isScrollEnabled = false
 
         let adBlockJSON = """
         [
@@ -120,14 +135,18 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         ]
         """
 
+        let finalURL = preparedURL(from: url)
+
         WKContentRuleListStore.default().compileContentRuleList(
             forIdentifier: "KPAdBlockRules",
             encodedContentRuleList: adBlockJSON
         ) { ruleList, _ in
-            if let ruleList {
-                webView.configuration.userContentController.add(ruleList)
+            DispatchQueue.main.async {
+                if let ruleList {
+                    webView.configuration.userContentController.add(ruleList)
+                }
+                webView.load(URLRequest(url: finalURL))
             }
-            webView.load(URLRequest(url: url))
         }
 
         return webView
@@ -143,16 +162,24 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "videoProgress")
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "directStream")
+    }
+
+    private func preparedURL(from rawURL: URL) -> URL {
+        guard let host = rawURL.host?.lowercased(), host.contains("rutube") else { return rawURL }
+        var components = URLComponents(url: rawURL, resolvingAgainstBaseURL: false)
+        var items = components?.queryItems ?? []
+        if !items.contains(where: { $0.name == "autoplay" }) {
+            items.append(URLQueryItem(name: "autoplay", value: "1"))
+        }
+        components?.queryItems = items
+        return components?.url ?? rawURL
     }
 
     final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler {
-        let onDirectStreamFound: ((URL) -> Void)?
         let onProgress: (Double, Double) -> Void
         var lastSeekCommandId: UUID?
 
-        init(onDirectStreamFound: ((URL) -> Void)?, onProgress: @escaping (Double, Double) -> Void) {
-            self.onDirectStreamFound = onDirectStreamFound
+        init(onProgress: @escaping (Double, Double) -> Void) {
             self.onProgress = onProgress
         }
 
@@ -166,15 +193,6 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            if message.name == "directStream",
-               let urlString = message.body as? String,
-               let streamURL = URL(string: urlString) {
-                DispatchQueue.main.async {
-                    self.onDirectStreamFound?(streamURL)
-                }
-                return
-            }
-
             guard message.name == "videoProgress",
                   let body = message.body as? [String: Double],
                   let current = body["currentTime"],
