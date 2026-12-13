@@ -5,8 +5,6 @@ struct MediaDetailView: View {
     let media: MediaSearchResult
 
     @State private var aggregator = SearchAggregator.shared
-    @State private var availableSources: [MediaSearchResult] = []
-    @State private var selectedSource: MediaSearchResult?
     @State private var voiceovers: [VoiceoverOption] = []
     @State private var selectedVoiceover: VoiceoverOption?
     @State private var selectedSeasonNumber: Int = 1
@@ -42,10 +40,6 @@ struct MediaDetailView: View {
                         .foregroundStyle(.white.opacity(0.85))
                         .lineSpacing(3)
 
-                    if !availableSources.isEmpty {
-                        sourcePickerSection
-                    }
-
                     if !voiceovers.isEmpty {
                         voiceoverPickerSection
                     }
@@ -62,7 +56,7 @@ struct MediaDetailView: View {
         .ignoresSafeArea(edges: .top)
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            await loadSourcesAndVoiceovers()
+            await loadVoiceovers()
         }
         .fullScreenCover(item: $activePlayback) { request in
             UniversalPlayerView(request: request)
@@ -129,38 +123,6 @@ struct MediaDetailView: View {
             .clipShape(Capsule())
         }
         .disabled(selectedVoiceover == nil)
-    }
-
-    private var sourcePickerSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Источник")
-                .font(.caption.bold())
-                .foregroundStyle(KPTheme.textSecondary)
-                .textCase(.uppercase)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(availableSources) { source in
-                        let isSelected = source.id == selectedSource?.id
-                        Button {
-                            selectedSource = source
-                            Task { await loadVoiceovers(for: source) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "globe")
-                                Text(source.providerName)
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? .white : .white.opacity(0.75))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(isSelected ? KPTheme.accentOrange : KPTheme.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private var voiceoverPickerSection: some View {
@@ -272,24 +234,8 @@ struct MediaDetailView: View {
         .buttonStyle(.plain)
     }
 
-    private func loadSourcesAndVoiceovers() async {
-        let found = await aggregator.fetchAllSources(for: media.normalizedKey, title: media.title)
-        availableSources = found.isEmpty ? [media] : found
-
-        if let lastProvider = latestHistory?.providerName,
-           let match = availableSources.first(where: { $0.providerName == lastProvider }) {
-            selectedSource = match
-        } else {
-            selectedSource = availableSources.first(where: { $0.id == media.id }) ?? availableSources.first
-        }
-
-        if let source = selectedSource {
-            await loadVoiceovers(for: source)
-        }
-    }
-
-    private func loadVoiceovers(for source: MediaSearchResult) async {
-        let list = await aggregator.fetchVoiceovers(for: source)
+    private func loadVoiceovers() async {
+        let list = await aggregator.fetchVoiceovers(for: media)
         voiceovers = list
 
         if let lastVO = latestHistory?.voiceoverName,
@@ -320,7 +266,7 @@ struct MediaDetailView: View {
     }
 
     private func launchEpisode(season: Int, episode: EpisodeOption, resumeFrom: Double) {
-        guard let source = selectedSource, let voiceover = selectedVoiceover else { return }
+        guard let voiceover = selectedVoiceover else { return }
 
         let allStreamsForEpisode: [VoiceoverStreamOption] = voiceovers.compactMap { vo in
             let s = vo.seasons.first(where: { $0.id == season }) ?? vo.seasons.first
@@ -335,8 +281,8 @@ struct MediaDetailView: View {
         }
 
         activePlayback = PlaybackRequest(
-            media: source,
-            providerName: source.providerName,
+            media: media,
+            providerName: "Автовыбор",
             voiceoverName: voiceover.name,
             season: season,
             episode: episode.id,
