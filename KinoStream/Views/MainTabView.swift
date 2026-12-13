@@ -25,6 +25,11 @@ struct MainTabView: View {
                 .tabItem {
                     Label("Моё", systemImage: "bookmark.fill")
                 }
+
+            SettingsView()
+                .tabItem {
+                    Label("Настройки", systemImage: "gearshape.fill")
+                }
         }
         .tint(KPTheme.accentOrange)
     }

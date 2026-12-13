@@ -35,26 +35,21 @@ struct MediaDetailView: View {
                 headerSection
 
                 VStack(alignment: .leading, spacing: 20) {
-                    // Кнопка Смотреть / Продолжить
                     primaryPlayButton
 
-                    // Описание
                     Text(media.description)
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
                         .lineSpacing(3)
 
-                    // Выбор источника (сайта)
                     if !availableSources.isEmpty {
                         sourcePickerSection
                     }
 
-                    // Выбор озвучки
                     if !voiceovers.isEmpty {
                         voiceoverPickerSection
                     }
 
-                    // Выбор сезона и серий (для сериалов)
                     if media.isSeries, let voiceover = selectedVoiceover {
                         seasonsAndEpisodesSection(voiceover: voiceover)
                     }
@@ -138,7 +133,7 @@ struct MediaDetailView: View {
 
     private var sourcePickerSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Источник (сайт)")
+            Text("Источник")
                 .font(.caption.bold())
                 .foregroundStyle(KPTheme.textSecondary)
                 .textCase(.uppercase)
@@ -203,7 +198,6 @@ struct MediaDetailView: View {
 
     private func seasonsAndEpisodesSection(voiceover: VoiceoverOption) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Выбор сезона
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(voiceover.seasons) { season in
@@ -223,7 +217,6 @@ struct MediaDetailView: View {
                 }
             }
 
-            // Список серий
             if let season = currentSeason {
                 VStack(spacing: 10) {
                     ForEach(season.episodes) { ep in
@@ -283,7 +276,6 @@ struct MediaDetailView: View {
         let found = await aggregator.fetchAllSources(for: media.normalizedKey, title: media.title)
         availableSources = found.isEmpty ? [media] : found
 
-        // Если уже смотрели — автоматически выбираем последний использованный источник
         if let lastProvider = latestHistory?.providerName,
            let match = availableSources.first(where: { $0.providerName == lastProvider }) {
             selectedSource = match
@@ -329,6 +321,19 @@ struct MediaDetailView: View {
 
     private func launchEpisode(season: Int, episode: EpisodeOption, resumeFrom: Double) {
         guard let source = selectedSource, let voiceover = selectedVoiceover else { return }
+
+        let allStreamsForEpisode: [VoiceoverStreamOption] = voiceovers.compactMap { vo in
+            let s = vo.seasons.first(where: { $0.id == season }) ?? vo.seasons.first
+            let ep = s?.episodes.first(where: { $0.id == episode.id }) ?? s?.episodes.first
+            guard let ep else { return nil }
+            return VoiceoverStreamOption(
+                id: vo.id,
+                name: vo.name,
+                streamURL: ep.streamURL,
+                isDirectStream: ep.isDirectStream
+            )
+        }
+
         activePlayback = PlaybackRequest(
             media: source,
             providerName: source.providerName,
@@ -338,7 +343,9 @@ struct MediaDetailView: View {
             episodeTitle: episode.title,
             streamURL: episode.streamURL,
             isDirectStream: episode.isDirectStream,
-            startTimeSeconds: resumeFrom
+            startTimeSeconds: resumeFrom,
+            availableVoiceovers: allStreamsForEpisode,
+            allVoiceovers: voiceovers
         )
     }
 }

@@ -4,6 +4,7 @@ import WebKit
 struct AdBlockWebPlayerView: UIViewRepresentable {
     let url: URL
     let startTimeSeconds: Double
+    let seekCommand: SeekCommand?
     let onProgress: (Double, Double) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -19,7 +20,6 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         let weakHandler = WeakScriptMessageHandler(delegate: context.coordinator)
         userContentController.add(weakHandler, name: "videoProgress")
 
-        // JS-скрипт: скрывает типичные баннеры, разворачивает видео и шлёт таймкод в Swift
         let scriptSource = """
         (function() {
             const adSelectors = [
@@ -53,7 +53,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 let lastSent = 0;
                 v.addEventListener('timeupdate', () => {
                     const now = Date.now();
-                    if (now - lastSent > 3000 && v.duration > 0) {
+                    if (now - lastSent > 1000 && v.duration > 0) {
                         lastSent = now;
                         window.webkit.messageHandlers.videoProgress.postMessage({
                             currentTime: v.currentTime,
@@ -76,7 +76,6 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         webView.isOpaque = false
         webView.scrollView.backgroundColor = .black
 
-        // Подключаем нативный блокировщик рекламных доменов (как в Safari)
         let adBlockJSON = """
         [
             {"trigger": {"url-filter": ".*doubleclick\\\\.net.*"}, "action": {"type": "block"}},
@@ -102,7 +101,13 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if let command = seekCommand, command.id != context.coordinator.lastSeekCommandId {
+            context.coordinator.lastSeekCommandId = command.id
+            let js = "var v = document.querySelector('video'); if (v && v.duration > \(command.seconds)) { v.currentTime = \(command.seconds); }"
+            uiView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "videoProgress")
@@ -110,12 +115,12 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler {
         let onProgress: (Double, Double) -> Void
+        var lastSeekCommandId: UUID?
 
         init(onProgress: @escaping (Double, Double) -> Void) {
             self.onProgress = onProgress
         }
 
-        // Жёстко блокируем любые всплывающие рекламные окна и новые вкладки
         func webView(
             _ webView: WKWebView,
             createWebViewWith configuration: WKWebViewConfiguration,

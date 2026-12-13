@@ -2,8 +2,8 @@ import Foundation
 
 struct MediaSearchResult: Identifiable, Hashable, Sendable {
     let id: String
-    let normalizedKey: String      // Общий ключ для синхронизации прогресса между сайтами
-    let providerName: String       // Название источника / сайта
+    let normalizedKey: String
+    let providerName: String
     let title: String
     let originalTitle: String
     let year: String
@@ -18,21 +18,33 @@ struct MediaSearchResult: Identifiable, Hashable, Sendable {
 
 struct VoiceoverOption: Identifiable, Hashable, Sendable {
     let id: String
-    let name: String               // Например: "AlexFilm", "LostFilm", "Оригинал"
+    let name: String
     let seasons: [SeasonOption]
 }
 
 struct SeasonOption: Identifiable, Hashable, Sendable {
-    let id: Int                    // Номер сезона
+    let id: Int
     let episodes: [EpisodeOption]
 }
 
 struct EpisodeOption: Identifiable, Hashable, Sendable {
-    let id: Int                    // Номер серии
+    let id: Int
     let title: String
     let durationMinutes: Int
-    let streamURL: URL             // Прямой .m3u8/.mp4 или URL embed-плеера
-    let isDirectStream: Bool       // true -> AVPlayer, false -> WKWebView + AdBlock
+    let streamURL: URL
+    let isDirectStream: Bool
+}
+
+struct VoiceoverStreamOption: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let streamURL: URL
+    let isDirectStream: Bool
+}
+
+struct SeekCommand: Equatable {
+    let id = UUID()
+    let seconds: Double
 }
 
 struct PlaybackRequest: Identifiable, Hashable {
@@ -46,6 +58,8 @@ struct PlaybackRequest: Identifiable, Hashable {
     let streamURL: URL
     let isDirectStream: Bool
     let startTimeSeconds: Double
+    let availableVoiceovers: [VoiceoverStreamOption]
+    let allVoiceovers: [VoiceoverOption]
 
     var contentKey: String {
         media.isSeries

@@ -1,0 +1,106 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @State private var settings = PlayerSettings.shared
+
+    var body: some View {
+        NavigationStack {
+            List {
+                // MARK: - Заставки
+                Section {
+                    Toggle("Показывать «Пропустить заставку»", isOn: $settings.skipIntroEnabled)
+                        .tint(KPTheme.accentOrange)
+
+                    if settings.skipIntroEnabled {
+                        Toggle("Автопропуск заставки", isOn: $settings.autoSkipIntro)
+                            .tint(KPTheme.accentOrange)
+
+                        Stepper(
+                            "Длительность заставки: \(settings.introDurationSeconds) сек",
+                            value: $settings.introDurationSeconds,
+                            in: 15...180,
+                            step: 5
+                        )
+
+                        HStack(spacing: 8) {
+                            Text("Быстрый выбор:")
+                                .font(.caption)
+                                .foregroundStyle(KPTheme.textSecondary)
+                            Spacer()
+                            presetButton("60с", value: 60, current: settings.introDurationSeconds) {
+                                settings.introDurationSeconds = 60
+                            }
+                            presetButton("85с (Аниме)", value: 85, current: settings.introDurationSeconds) {
+                                settings.introDurationSeconds = 85
+                            }
+                            presetButton("90с", value: 90, current: settings.introDurationSeconds) {
+                                settings.introDurationSeconds = 90
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Заставки (Интро)")
+                } footer: {
+                    Text("При включённом автопропуске плеер автоматически перемотает начало серии на заданное время.")
+                }
+                .listRowBackground(KPTheme.surface)
+
+                // MARK: - Концовки и следующая серия
+                Section {
+                    Toggle("Пропуск концовок (титров)", isOn: $settings.skipOutroEnabled)
+                        .tint(KPTheme.accentOrange)
+
+                    Toggle("Автопереход на следующую серию", isOn: $settings.autoPlayNextEpisode)
+                        .tint(KPTheme.accentOrange)
+
+                    if settings.skipOutroEnabled {
+                        Stepper(
+                            "Титры начинаются за: \(settings.outroDurationSeconds) сек",
+                            value: $settings.outroDurationSeconds,
+                            in: 15...240,
+                            step: 5
+                        )
+
+                        HStack(spacing: 8) {
+                            Text("Быстрый выбор:")
+                                .font(.caption)
+                                .foregroundStyle(KPTheme.textSecondary)
+                            Spacer()
+                            presetButton("45с", value: 45, current: settings.outroDurationSeconds) {
+                                settings.outroDurationSeconds = 45
+                            }
+                            presetButton("90с (Аниме)", value: 90, current: settings.outroDurationSeconds) {
+                                settings.outroDurationSeconds = 90
+                            }
+                            presetButton("120с", value: 120, current: settings.outroDurationSeconds) {
+                                settings.outroDurationSeconds = 120
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Концовки и следующая серия")
+                } footer: {
+                    Text("В конце серии появится кнопка «Следующая серия». Если включён автопереход, следующая серия запустится автоматически через 5 секунд.")
+                }
+                .listRowBackground(KPTheme.surface)
+            }
+            .scrollContentBackground(.hidden)
+            .background(KPTheme.background)
+            .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.large)
+        }
+    }
+
+    private func presetButton(_ title: String, value: Int, current: Int, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(value == current ? .white : KPTheme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(value == current ? KPTheme.accentOrange : KPTheme.surfaceElevated)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}

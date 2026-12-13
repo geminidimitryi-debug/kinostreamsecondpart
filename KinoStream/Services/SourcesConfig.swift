@@ -10,8 +10,8 @@ struct WebSiteSource: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
     let categories: Set<MediaCategory>
-    let movieTemplate: String     // Подстановки: {query}, {original}, {year}, {voiceover}
-    let seriesTemplate: String    // Подстановки: {query}, {original}, {year}, {season}, {episode}, {voiceover}
+    let movieTemplate: String
+    let seriesTemplate: String
     let voiceovers: [String]
 }
 
@@ -28,12 +28,23 @@ struct DirectLegalMovie: Identifiable, Hashable, Sendable {
 }
 
 enum SourcesConfig {
-    /// Необязательно: вставь бесплатный API-ключ v3 с themoviedb.org,
-    /// чтобы ВСЕ зарубежные сериалы искались на русском со всеми сезонами и сериями.
+    /// Необязательно: бесплатный API-ключ v3 с themoviedb.org для русского поиска по всем сериалам.
     static let tmdbApiKey: String = ""
 
-    /// Сайты-источники. Приложение само подставит название, сезон, серию и выбранную озвучку.
+    /// Необязательно: пользовательский access_token VK (с правом video),
+    /// чтобы VK Видео тоже запускало плеер напрямую без страницы поиска.
+    static let vkAccessToken: String = ""
+
+    /// Источники. RuTube авто-запускает плеер сразу без ключей.
     static let webSources: [WebSiteSource] = [
+        WebSiteSource(
+            id: "rutube",
+            name: "RuTube",
+            categories: [.movie, .series, .anime],
+            movieTemplate: "https://rutube.ru/search/?query={query}+фильм+{voiceover}",
+            seriesTemplate: "https://rutube.ru/search/?query={query}+{season}+сезон+{episode}+серия+{voiceover}",
+            voiceovers: ["Русская озвучка", "Дубляж", "Субтитры", "Оригинал"]
+        ),
         WebSiteSource(
             id: "vkvideo",
             name: "VK Видео",
@@ -41,14 +52,6 @@ enum SourcesConfig {
             movieTemplate: "https://vkvideo.ru/?q={query}+{year}+{voiceover}",
             seriesTemplate: "https://vkvideo.ru/?q={query}+{season}+сезон+{episode}+серия+{voiceover}",
             voiceovers: ["Дубляж", "Русская озвучка", "Субтитры", "Оригинал"]
-        ),
-        WebSiteSource(
-            id: "rutube",
-            name: "RuTube",
-            categories: [.movie, .series, .anime],
-            movieTemplate: "https://rutube.ru/search/?query={query}+фильм+{voiceover}",
-            seriesTemplate: "https://rutube.ru/search/?query={query}+{season}+сезон+{episode}+серия+{voiceover}",
-            voiceovers: ["Русская озвучка", "Дубляж", "Субтитры"]
         ),
         WebSiteSource(
             id: "mosfilm",
@@ -66,17 +69,7 @@ enum SourcesConfig {
             seriesTemplate: "https://www.culture.ru/cinema/movies?query={query}",
             voiceovers: ["Оригинал (РФ)"]
         )
-        // Пример добавления своего сайта для аниме или сериалов:
-        // WebSiteSource(
-        //     id: "my_anime_site",
-        //     name: "Мой сайт Аниме",
-        //     categories: [.anime],
-        //     movieTemplate: "https://example.com/search?q={query}",
-        //     seriesTemplate: "https://example.com/search?q={query}&s={season}&e={episode}&vo={voiceover}",
-        //     voiceovers: ["Озвучка 1", "Озвучка 2", "Субтитры"]
-        // )
     ]
 
-    /// Прямые .m3u8 / .mp4 потоки (откроются в нативном AVPlayer)
     static let directMovies: [DirectLegalMovie] = []
 }
