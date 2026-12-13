@@ -57,27 +57,31 @@ struct KPPosterImage: View {
     var cornerRadius: CGFloat = 10
 
     var body: some View {
-        AsyncImage(url: url) { phase in
-            switch phase {
-            case .success(let image):
-                image
-                    .resizable()
-                    .scaledToFill()
-            case .failure, .empty:
-                ZStack {
-                    LinearGradient(
-                        colors: [KPTheme.surfaceElevated, KPTheme.surface],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    Image(systemName: "film")
-                        .font(.title2)
-                        .foregroundStyle(.white.opacity(0.25))
+        Color.clear
+            .overlay {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    case .failure, .empty:
+                        ZStack {
+                            LinearGradient(
+                                colors: [KPTheme.surfaceElevated, KPTheme.surface],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            Image(systemName: "film")
+                                .font(.title2)
+                                .foregroundStyle(.white.opacity(0.25))
+                        }
+                    @unknown default:
+                        KPTheme.surface
+                    }
                 }
-            @unknown default:
-                KPTheme.surface
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
