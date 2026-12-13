@@ -1,33 +1,56 @@
 import SwiftUI
 import AVKit
+import AVFoundation
 
 struct NativeAVPlayerView: UIViewControllerRepresentable {
     let url: URL
+    let title: String
     let episodeKey: String
     let startTimeSeconds: Double
     let seekCommand: SeekCommand?
+    var onPlaybackFailed: (() -> Void)? = nil
     let onProgress: (Double, Double) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onProgress: onProgress)
+        Coordinator(onPlaybackFailed: onPlaybackFailed, onProgress: onProgress)
     }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        let player = AVPlayer(url: url)
-        controller.player = player
-        controller.allowsPictureInPicturePlayback = true
-        controller.entersFullScreenWhenPlaybackBegins = false
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
 
-        context.coordinator.attach(player: player, url: url, episodeKey: episodeKey, startTime: startTimeSeconds)
+        let controller = AVPlayerViewController()
+        let item = makePlayerItem(url: url, title: title)
+        let player = AVPlayer(playerItem: item)
+
+        controller.player = player
+        controller.showsPlaybackControls = true
+        controller.allowsPictureInPicturePlayback = true
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.entersFullScreenWhenPlaybackBegins = false
+        controller.updatesNowPlayingInfoCenter = true
+
+        context.coordinator.attach(player: player, item: item, url: url, episodeKey: episodeKey, startTime: startTimeSeconds)
         return controller
     }
 
     func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
         if context.coordinator.currentEpisodeKey != episodeKey {
-            context.coordinator.switchStream(to: url, episodeKey: episodeKey, preserveCurrentTime: false, fallbackTime: startTimeSeconds)
+            context.coordinator.switchStream(
+                to: url,
+                title: title,
+                episodeKey: episodeKey,
+                preserveCurrentTime: false,
+                fallbackTime: startTimeSeconds
+            )
         } else if context.coordinator.currentURL != url {
-            context.coordinator.switchStream(to: url, episodeKey: episodeKey, preserveCurrentTime: true, fallbackTime: startTimeSeconds)
+            context.coordinator.switchStream(
+                to: url,
+                title: title,
+                episodeKey: episodeKey,
+                preserveCurrentTime: true,
+                fallbackTime: startTimeSeconds
+            )
         }
 
         if let command = seekCommand, command.id != context.coordinator.lastSeekCommandId {
@@ -42,22 +65,37 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         uiViewController.player = nil
     }
 
+    private func makePlayerItem(url: URL, title: String) -> AVPlayerItem {
+        let item = AVPlayerItem(url: url)
+        let titleMeta = AVMutableMetadataItem()
+        titleMeta.identifier = .commonIdentifierTitle
+        titleMeta.value = title as NSString
+        titleMeta.extendedLanguageTag = "und"
+        item.externalMetadata = [titleMeta]
+        return item
+    }
+
     final class Coordinator {
         private var player: AVPlayer?
         private var timeObserver: Any?
+        private var statusObservation: NSKeyValueObservation?
+        private let onPlaybackFailed: (() -> Void)?
         private let onProgress: (Double, Double) -> Void
         var currentURL: URL?
         var currentEpisodeKey: String?
         var lastSeekCommandId: UUID?
 
-        init(onProgress: @escaping (Double, Double) -> Void) {
+        init(onPlaybackFailed: (() -> Void)?, onProgress: @escaping (Double, Double) -> Void) {
+            self.onPlaybackFailed = onPlaybackFailed
             self.onProgress = onProgress
         }
 
-        func attach(player: AVPlayer, url: URL, episodeKey: String, startTime: Double) {
+        func attach(player: AVPlayer, item: AVPlayerItem, url: URL, episodeKey: String, startTime: Double) {
             self.player = player
             self.currentURL = url
             self.currentEpisodeKey = episodeKey
+
+            observeStatus(of: item)
 
             if startTime > 3 {
                 seek(to: startTime)
@@ -76,7 +114,7 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
             player.play()
         }
 
-        func switchStream(to newURL: URL, episodeKey: String, preserveCurrentTime: Bool, fallbackTime: Double) {
+        func switchStream(to newURL: URL, title: String, episodeKey: String, preserveCurrentTime: Bool, fallbackTime: Double) {
             guard let player else { return }
             currentURL = newURL
             currentEpisodeKey = episodeKey
@@ -90,12 +128,30 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
             }
 
             let newItem = AVPlayerItem(url: newURL)
+            let titleMeta = AVMutableMetadataItem()
+            titleMeta.identifier = .commonIdentifierTitle
+            titleMeta.value = title as NSString
+            titleMeta.extendedLanguageTag = "und"
+            newItem.externalMetadata = [titleMeta]
+
+            observeStatus(of: newItem)
             player.replaceCurrentItem(with: newItem)
 
             if resumeSeconds > 1 {
                 seek(to: resumeSeconds)
             }
             player.play()
+        }
+
+        private func observeStatus(of item: AVPlayerItem) {
+            statusObservation?.invalidate()
+            statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+                if observedItem.status == .failed {
+                    DispatchQueue.main.async {
+                        self?.onPlaybackFailed?()
+                    }
+                }
+            }
         }
 
         func seek(to seconds: Double) {
@@ -105,6 +161,8 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         }
 
         func detach() {
+            statusObservation?.invalidate()
+            statusObservation = nil
             if let observer = timeObserver, let player {
                 player.removeTimeObserver(observer)
             }

@@ -17,6 +17,9 @@ struct UniversalPlayerView: View {
     @State private var currentSeconds: Double
     @State private var totalDuration: Double = 0
 
+    @State private var detectedDirectStreamURL: URL?
+    @State private var disabledDirectHandoff = false
+
     @State private var seekCommand: SeekCommand?
     @State private var introSkipped = false
     @State private var statusBannerText: String?
@@ -27,6 +30,9 @@ struct UniversalPlayerView: View {
     @State private var isResolving = false
     @State private var resolvedVideos: [ResolvedVideo] = []
     @State private var selectedVideoIndex = 0
+
+    @State private var isPillDimmed = false
+    @State private var pillActivityToken = UUID()
 
     init(request: PlaybackRequest) {
         self.request = request
@@ -56,7 +62,21 @@ struct UniversalPlayerView: View {
         return currentStreamURL
     }
 
-    /// Доступные озвучки для текущей серии
+    private var useNativeAVPlayer: Bool {
+        currentIsDirectStream || (detectedDirectStreamURL != nil && !disabledDirectHandoff)
+    }
+
+    private var nativeStreamURL: URL {
+        detectedDirectStreamURL ?? currentStreamURL
+    }
+
+    private var playerDisplayTitle: String {
+        if request.media.isSeries {
+            return "\(request.media.title) — С\(currentSeason) Э\(currentEpisode)"
+        }
+        return request.media.title
+    }
+
     private var currentEpisodeVoiceovers: [VoiceoverStreamOption] {
         let mapped: [VoiceoverStreamOption] = request.allVoiceovers.compactMap { vo in
             let s = vo.seasons.first(where: { $0.id == currentSeason }) ?? vo.seasons.first
@@ -72,7 +92,6 @@ struct UniversalPlayerView: View {
         return mapped.isEmpty ? request.availableVoiceovers : mapped
     }
 
-    /// Следующая серия (в текущем или следующем сезоне)
     private var nextEpisodeTarget: (season: Int, episode: EpisodeOption)? {
         guard request.media.isSeries,
               let vo = request.allVoiceovers.first(where: { $0.name == currentVoiceoverName }) ?? request.allVoiceovers.first else {
@@ -109,7 +128,6 @@ struct UniversalPlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Основной плеер
             if isResolving {
                 VStack(spacing: 14) {
                     ProgressView()
@@ -120,12 +138,19 @@ struct UniversalPlayerView: View {
                         .foregroundStyle(.white.opacity(0.8))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if currentIsDirectStream {
+            } else if useNativeAVPlayer {
                 NativeAVPlayerView(
-                    url: currentStreamURL,
+                    url: nativeStreamURL,
+                    title: playerDisplayTitle,
                     episodeKey: "\(currentSeason)_\(currentEpisode)",
                     startTimeSeconds: currentSeconds,
-                    seekCommand: seekCommand
+                    seekCommand: seekCommand,
+                    onPlaybackFailed: {
+                        if !currentIsDirectStream {
+                            disabledDirectHandoff = true
+                            detectedDirectStreamURL = nil
+                        }
+                    }
                 ) { current, duration in
                     handleProgressUpdate(current: current, duration: duration)
                 }
@@ -134,17 +159,22 @@ struct UniversalPlayerView: View {
                 AdBlockWebPlayerView(
                     url: activeEmbedURL,
                     startTimeSeconds: currentSeconds,
-                    seekCommand: seekCommand
+                    seekCommand: seekCommand,
+                    onDirectStreamFound: { directURL in
+                        if !disabledDirectHandoff {
+                            detectedDirectStreamURL = directURL
+                        }
+                    }
                 ) { current, duration in
                     handleProgressUpdate(current: current, duration: duration)
                 }
-                .id("\(activeEmbedURL.absoluteString)_\(currentSeason)_\(currentEpisode)")
+                .id("\(activeEmbedURL.absoluteString)_\(currentSeason)_\(currentEpisode)_\(disabledDirectHandoff)")
                 .ignoresSafeArea()
             }
 
-            // Верхний и нижний оверлеи управления
             VStack {
-                topBar
+                compactCenterPill
+                    .padding(.top, 8)
 
                 if let banner = statusBannerText {
                     Text(banner)
@@ -154,12 +184,11 @@ struct UniversalPlayerView: View {
                         .padding(.vertical, 8)
                         .background(.ultraThinMaterial, in: Capsule())
                         .transition(.opacity)
-                        .padding(.top, 8)
+                        .padding(.top, 6)
                 }
 
                 Spacer()
 
-                // Нижний правый угол: кнопки «Пропустить заставку» и «Следующая серия»
                 HStack {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 12) {
@@ -187,12 +216,21 @@ struct UniversalPlayerView: View {
                         }
                     }
                     .padding(.trailing, 20)
-                    .padding(.bottom, 54)
+                    .padding(.bottom, 84)
                 }
             }
         }
         .task(id: episodeResolveKey) {
             await resolveVideoIfNeeded()
+        }
+        .task(id: pillActivityToken) {
+            isPillDimmed = false
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    isPillDimmed = true
+                }
+            }
         }
         .task(id: autoNextCountdown) {
             guard let count = autoNextCountdown else { return }
@@ -209,50 +247,56 @@ struct UniversalPlayerView: View {
         }
     }
 
-    private var topBar: some View {
-        HStack(spacing: 10) {
+    private var compactCenterPill: some View {
+        HStack(spacing: 12) {
             Button {
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(request.media.title)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+            if currentEpisodeVoiceovers.count > 1 {
+                Divider()
+                    .frame(height: 14)
+                    .overlay(.white.opacity(0.25))
 
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.75))
-                    .lineLimit(1)
-            }
-
-            Spacer()
-
-            // Быстрый переход на следующую серию в любой момент
-            if let next = nextEpisodeTarget {
-                Button {
-                    goToNextEpisode(next)
+                Menu {
+                    ForEach(currentEpisodeVoiceovers) { option in
+                        Button {
+                            wakePill()
+                            switchVoiceover(to: option)
+                        } label: {
+                            if option.name == currentVoiceoverName {
+                                Label(option.name, systemImage: "checkmark")
+                            } else {
+                                Text(option.name)
+                            }
+                        }
+                    }
                 } label: {
-                    Image(systemName: "forward.end.fill")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
+                    HStack(spacing: 4) {
+                        Image(systemName: "waveform")
+                        Text(currentVoiceoverName)
+                            .lineLimit(1)
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
                 }
             }
 
-            // Переключатель найденных видео
-            if resolvedVideos.count > 1 {
+            if !currentIsDirectStream && resolvedVideos.count > 1 {
+                Divider()
+                    .frame(height: 14)
+                    .overlay(.white.opacity(0.25))
+
                 Menu {
                     ForEach(Array(resolvedVideos.enumerated()), id: \.element.id) { index, video in
                         Button {
+                            wakePill()
+                            detectedDirectStreamURL = nil
+                            disabledDirectHandoff = false
                             selectedVideoIndex = index
                         } label: {
                             let labelText = "\(index + 1). \(video.title) (\(video.formattedDuration))"
@@ -264,48 +308,38 @@ struct UniversalPlayerView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "play.rectangle.on.rectangle")
-                        Text("\(selectedVideoIndex + 1)/\(resolvedVideos.count)")
-                    }
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    Text("\(selectedVideoIndex + 1)/\(resolvedVideos.count)")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
                 }
             }
 
-            // Переключатель озвучки
-            if currentEpisodeVoiceovers.count > 1 {
-                Menu {
-                    ForEach(currentEpisodeVoiceovers) { option in
-                        Button {
-                            switchVoiceover(to: option)
-                        } label: {
-                            if option.name == currentVoiceoverName {
-                                Label(option.name, systemImage: "checkmark")
-                            } else {
-                                Text(option.name)
-                            }
-                        }
-                    }
+            if let next = nextEpisodeTarget {
+                Divider()
+                    .frame(height: 14)
+                    .overlay(.white.opacity(0.25))
+
+                Button {
+                    wakePill()
+                    goToNextEpisode(next)
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "waveform")
-                        Text(currentVoiceoverName)
-                            .lineLimit(1)
-                    }
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
                 }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .opacity(isPillDimmed ? 0.22 : 1.0)
+        .onTapGesture {
+            wakePill()
+        }
+    }
+
+    private func wakePill() {
+        pillActivityToken = UUID()
     }
 
     private func nextEpisodeCard(next: (season: Int, episode: EpisodeOption)) -> some View {
@@ -344,19 +378,11 @@ struct UniversalPlayerView: View {
         }
     }
 
-    private var subtitle: String {
-        if request.media.isSeries {
-            return "С\(currentSeason) Э\(currentEpisode) • \(currentVoiceoverName) • \(request.providerName)"
-        }
-        return "\(currentVoiceoverName) • \(request.providerName)"
-    }
-
     private func handleProgressUpdate(current: Double, duration: Double) {
         currentSeconds = current
         totalDuration = duration
         saveProgress(current: current, duration: duration)
 
-        // Автопропуск заставки
         if settings.skipIntroEnabled, settings.autoSkipIntro, !introSkipped {
             let introEnd = Double(settings.introDurationSeconds)
             if current >= 2 && current < introEnd && duration > introEnd + 30 {
@@ -364,7 +390,6 @@ struct UniversalPlayerView: View {
             }
         }
 
-        // Автопереход на следующую серию в конце / на титрах
         if settings.autoPlayNextEpisode, !autoNextCancelled, autoNextCountdown == nil, nextEpisodeTarget != nil {
             let threshold = settings.skipOutroEnabled ? Double(settings.outroDurationSeconds) : 15.0
             let remaining = duration - current
@@ -389,6 +414,8 @@ struct UniversalPlayerView: View {
         autoNextCountdown = nil
         autoNextCancelled = false
         introSkipped = false
+        detectedDirectStreamURL = nil
+        disabledDirectHandoff = false
         totalDuration = 0
         currentSeconds = 0
 
@@ -403,6 +430,8 @@ struct UniversalPlayerView: View {
 
     private func switchVoiceover(to option: VoiceoverStreamOption) {
         guard option.name != currentVoiceoverName else { return }
+        detectedDirectStreamURL = nil
+        disabledDirectHandoff = false
         currentVoiceoverName = option.name
         currentStreamURL = option.streamURL
         currentIsDirectStream = option.isDirectStream
@@ -422,6 +451,9 @@ struct UniversalPlayerView: View {
 
     @MainActor
     private func resolveVideoIfNeeded() async {
+        detectedDirectStreamURL = nil
+        disabledDirectHandoff = false
+
         guard !currentIsDirectStream else {
             resolvedVideos = []
             return
