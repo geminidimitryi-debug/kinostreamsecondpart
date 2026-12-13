@@ -1,0 +1,83 @@
+import SwiftUI
+
+enum KPTheme {
+    static let background = Color(red: 0.04, green: 0.04, blue: 0.04)      // #0A0A0A
+    static let surface = Color(red: 0.10, green: 0.10, blue: 0.11)         // #1A1A1C
+    static let surfaceElevated = Color(red: 0.15, green: 0.15, blue: 0.17) // #26262B
+    static let accentOrange = Color(red: 1.0, green: 0.33, blue: 0.0)      // #FF5500
+    static let accentOrangeLight = Color(red: 1.0, green: 0.48, blue: 0.0) // #FF7A00
+    static let ratingGreen = Color(red: 0.23, green: 0.70, blue: 0.23)     // #3BB33B
+    static let ratingGray = Color(red: 0.47, green: 0.47, blue: 0.47)
+    static let textSecondary = Color(white: 0.62)
+
+    static let orangeGradient = LinearGradient(
+        colors: [accentOrange, accentOrangeLight],
+        startPoint: .leading,
+        endPoint: .trailing
+    )
+
+    static let goldRatingGradient = LinearGradient(
+        colors: [
+            Color(red: 0.87, green: 0.68, blue: 0.25),
+            Color(red: 0.70, green: 0.50, blue: 0.14)
+        ],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+}
+
+struct KPRatingBadge: View {
+    let rating: Double
+    var isLarge: Bool = false
+
+    var body: some View {
+        Text(String(format: "%.1f", rating))
+            .font(.system(size: isLarge ? 14 : 11, weight: .heavy, design: .rounded))
+            .foregroundStyle(.white)
+            .padding(.horizontal, isLarge ? 8 : 6)
+            .padding(.vertical, isLarge ? 4 : 2.5)
+            .background(badgeBackground)
+            .clipShape(RoundedRectangle(cornerRadius: isLarge ? 6 : 4, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var badgeBackground: some View {
+        if rating >= 8.2 {
+            KPTheme.goldRatingGradient
+        } else if rating >= 7.0 {
+            KPTheme.ratingGreen
+        } else {
+            KPTheme.ratingGray
+        }
+    }
+}
+
+struct KPPosterImage: View {
+    let url: URL?
+    var cornerRadius: CGFloat = 10
+
+    var body: some View {
+        AsyncImage(url: url) { phase in
+            switch phase {
+            case .success(let image):
+                image
+                    .resizable()
+                    .scaledToFill()
+            case .failure, .empty:
+                ZStack {
+                    LinearGradient(
+                        colors: [KPTheme.surfaceElevated, KPTheme.surface],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Image(systemName: "film")
+                        .font(.title2)
+                        .foregroundStyle(.white.opacity(0.25))
+                }
+            @unknown default:
+                KPTheme.surface
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
