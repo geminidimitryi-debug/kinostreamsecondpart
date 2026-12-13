@@ -8,7 +8,7 @@ struct SiteParserRule: Identifiable, Hashable, Sendable {
     let baseURL: String
     let featuredURL: String?
     let searchURLTemplate: String
-    var searchPostBody: String? = nil  // Тело POST-запроса (если поиск не через URL)
+    var searchPostBody: String? = nil
 
     let cardSelector: String
     let titleSelector: String
@@ -48,6 +48,7 @@ struct UniversalSiteParser: MediaProvider {
         let html = try await fetchHTML(url: item.pageURL)
         let doc = try SwiftSoup.parse(html, rule.baseURL)
 
+        // 1. Если на странице есть список ссылок на серии
         var episodes: [EpisodeOption] = []
         if let epSelector = rule.episodeSelector, !epSelector.isEmpty,
            let epElements = try? doc.select(epSelector), !epElements.isEmpty() {
@@ -69,6 +70,7 @@ struct UniversalSiteParser: MediaProvider {
             }
         }
 
+        // 2. Ищем прямые потоки (.m3u8 / .mp4) прямо в HTML текущей страницы
         if episodes.isEmpty {
             let streams = extractDirectStreams(doc: doc, rawHTML: html)
             if !streams.isEmpty {
@@ -115,6 +117,7 @@ struct UniversalSiteParser: MediaProvider {
             }
         }
 
+        // 3. Если серии найдены
         if !episodes.isEmpty {
             let voiceoverNames = rule.defaultVoiceovers.isEmpty ? ["Основная"] : rule.defaultVoiceovers
             return voiceoverNames.map { voName in
@@ -126,6 +129,7 @@ struct UniversalSiteParser: MediaProvider {
             }
         }
 
+        // 4. Запасной вариант: iframe / веб-плеер
         let iframeURL = extractFirstIframe(doc: doc) ?? item.pageURL
         let voName = rule.defaultVoiceovers.first ?? "Веб-плеер"
         return [
@@ -149,11 +153,23 @@ struct UniversalSiteParser: MediaProvider {
 
     // MARK: - Внутренний разбор HTML
 
-    private func fetchHTML(url: URL) async throws -> String {
+    private func formEncode(_ string: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?")
+        return string.addingPercentEncoding(withAllowedCharacters: allowed) ?? string
+    }
+
+    private func fetchHTML(url: URL, postBody: String? = nil) async throws -> String {
         var req = URLRequest(url: url)
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("ru-RU,ru;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         req.timeoutInterval = 15
+
+        if let postBody {
+            req.httpMethod = "POST"
+            req.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = postBody.data(using: .utf8)
+        }
 
         let (data, _) = try await URLSession.shared.data(for: req)
         if let utf8 = String(data: data, encoding: .utf8) {
@@ -218,7 +234,6 @@ struct UniversalSiteParser: MediaProvider {
         return items
     }
 
-    /// Ищет прямые ссылки .m3u8 и .mp4 в <video>, <source> и тексте скриптов на странице
     private func extractDirectStreams(doc: Document, rawHTML: String) -> [URL] {
         var found: [URL] = []
         var seen = Set<String>()
@@ -233,7 +248,6 @@ struct UniversalSiteParser: MediaProvider {
             found.append(url)
         }
 
-        // 1. Теги <video src> и <source src>
         if let mediaTags = try? doc.select("video[src], source[src]") {
             for tag in mediaTags.array() {
                 if let src = try? tag.attr("src") {
@@ -242,7 +256,6 @@ struct UniversalSiteParser: MediaProvider {
             }
         }
 
-        // 2. Поиск прямых .m3u8 / .mp4 URL в HTML/JS
         let pattern = #"https?:(?:\\/|/){2}[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?"#
         if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
             let range = NSRange(rawHTML.startIndex..<rawHTML.endIndex, in: rawHTML)
@@ -253,7 +266,6 @@ struct UniversalSiteParser: MediaProvider {
             }
         }
 
-        // Приоритет отдаём адаптивным .m3u8 (для выбора качества 360p-1080p)
         return found.sorted { lhs, rhs in
             let lIsHLS = lhs.absoluteString.lowercased().contains(".m3u8")
             let rIsHLS = rhs.absoluteString.lowercased().contains(".m3u8")
