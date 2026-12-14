@@ -316,6 +316,7 @@ struct UniversalPlayerView: View {
 
         interceptedStreamHeaders = headers
         interceptedStreamURL = streamURL
+        showTemporaryBanner("Поток найден — открываем наш плеер")
     }
 
     private var compactControlBar: some View {
@@ -614,7 +615,7 @@ struct UniversalPlayerView: View {
     private func showTemporaryBanner(_ text: String) {
         withAnimation { statusBannerText = text }
         Task {
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .seconds(4))
             await MainActor.run {
                 if statusBannerText == text {
                     withAnimation { statusBannerText = nil }
