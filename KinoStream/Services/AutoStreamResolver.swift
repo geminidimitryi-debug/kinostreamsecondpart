@@ -195,8 +195,7 @@ enum AutoStreamResolver {
             blockedIds: blockedIds
         )
 
-        // Пробуем достать проверенный прямой HLS-поток (.m3u8) с RuTube API,
-        // чтобы фильм открывался сразу в нашем CustomApplePlayerView (без интерфейса RuTube).
+        // Пробуем достать проверенный прямой HLS-поток (.m3u8) с RuTube API
         let topStrict = Array(strictResults.prefix(4))
         var enrichedStrict: [ResolvedVideo] = []
         await withTaskGroup(of: ResolvedVideo.self) { group in
@@ -312,98 +311,17 @@ enum AutoStreamResolver {
         guard let targetURL = URL(string: withScheme) else { return nil }
 
         let lower = withScheme.lowercased()
-        if lower.contains(".m3u8") || lower.contains(".mp4") {
-            return ResolvedVideo(
-                id: "override_\(siteName)_\(season)_\(episode)",
-                sourceName: siteName,
-                title: "\(title) — С\(season) Э\(episode)",
-                durationSeconds: 3200,
-                embedURL: targetURL,
-                directStreamURL: targetURL,
-                score: 500
-            )
-        }
-
-        let extracted = await extractDirectOrEmbed(from: targetURL)
+        let isDirect = lower.contains(".m3u8") || lower.contains(".mp4")
 
         return ResolvedVideo(
             id: "override_\(siteName)_\(season)_\(episode)",
             sourceName: siteName,
             title: "\(title) — С\(season) Э\(episode)",
             durationSeconds: 3200,
-            embedURL: extracted.embedURL ?? targetURL,
-            directStreamURL: extracted.directURL,
+            embedURL: targetURL,
+            directStreamURL: isDirect ? targetURL : nil,
             score: 500
         )
-    }
-
-    // MARK: - Извлечение прямого потока (.m3u8 / .mp4) или чистого iframe плеера
-
-    private static func extractDirectStream(from pageURL: URL) async -> URL? {
-        let result = await extractDirectOrEmbed(from: pageURL)
-        return result.directURL
-    }
-
-    private static func extractDirectOrEmbed(from pageURL: URL, referer: URL? = nil, depth: Int = 0) async -> (directURL: URL?, embedURL: URL?) {
-        var req = URLRequest(url: pageURL)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
-        if let referer {
-            req.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
-        }
-        req.timeoutInterval = 7
-
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let rawText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1251) else {
-            return (nil, nil)
-        }
-
-        let unescaped = rawText.replacingOccurrences(of: "\\/", with: "/")
-
-        let streamPattern = #"https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?"#
-        if let regex = try? NSRegularExpression(pattern: streamPattern, options: [.caseInsensitive]) {
-            let range = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
-            for match in regex.matches(in: unescaped, range: range) {
-                if let r = Range(match.range, in: unescaped),
-                   let url = URL(string: String(unescaped[r])) {
-                    return (url, nil)
-                }
-            }
-        }
-
-        guard depth == 0 else { return (nil, nil) }
-
-        let iframePattern = #"<iframe[^>]+src=["']([^"']+)["']"#
-        if let regex = try? NSRegularExpression(pattern: iframePattern, options: [.caseInsensitive]) {
-            let range = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
-            for match in regex.matches(in: unescaped, range: range) {
-                guard let r = Range(match.range(at: 1), in: unescaped) else { continue }
-                let rawSrc = String(unescaped[r]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let lowerSrc = rawSrc.lowercased()
-
-                if lowerSrc.contains("google") || lowerSrc.contains("yandex") || lowerSrc.contains("doubleclick") || lowerSrc.contains("vk.com/widget") {
-                    continue
-                }
-
-                let resolvedIframe: URL?
-                if rawSrc.hasPrefix("//") {
-                    resolvedIframe = URL(string: "https:\(rawSrc)")
-                } else if rawSrc.hasPrefix("http") {
-                    resolvedIframe = URL(string: rawSrc)
-                } else {
-                    resolvedIframe = URL(string: rawSrc, relativeTo: pageURL)?.absoluteURL
-                }
-
-                guard let iframeURL = resolvedIframe else { continue }
-
-                let nested = await extractDirectOrEmbed(from: iframeURL, referer: pageURL, depth: 1)
-                if let direct = nested.directURL {
-                    return (direct, iframeURL)
-                }
-                return (nil, iframeURL)
-            }
-        }
-
-        return (nil, nil)
     }
 
     private static func buildQueries(
@@ -755,7 +673,6 @@ enum AutoStreamResolver {
             return nil
         }
 
-        // Проверяем, что AVPlayer сможет прочитать манифест без 403/чёрного экрана
         var checkReq = URLRequest(url: m3u8URL)
         checkReq.timeoutInterval = 5
         guard let (m3u8Data, response) = try? await URLSession.shared.data(for: checkReq),
