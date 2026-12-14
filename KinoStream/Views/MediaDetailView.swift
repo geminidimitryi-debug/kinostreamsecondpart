@@ -196,38 +196,54 @@ struct MediaDetailView: View {
         return Button {
             launchEpisode(season: season, episode: episode, resumeFrom: saved?.lastPositionSeconds ?? 0)
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(episode.id). \(episode.title)")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.white)
+            HStack(spacing: 12) {
+                ZStack {
+                    KPPosterImage(url: episode.previewURL ?? media.backdropURL ?? media.posterURL, cornerRadius: 8)
+                        .frame(width: 118, height: 68)
+                        .clipped()
 
-                        Text(saved != nil ? "Остановились на \(saved!.formattedTimecode)" : "\(episode.durationMinutes) мин")
-                            .font(.caption)
-                            .foregroundStyle(KPTheme.textSecondary)
-                    }
+                    Color.black.opacity(0.25)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                    Spacer()
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(.ultraThinMaterial, in: Circle())
 
-                    Image(systemName: "play.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(KPTheme.accentOrange)
-                }
-
-                if let saved, saved.progress > 0 {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(.white.opacity(0.15))
-                            Capsule()
-                                .fill(KPTheme.accentOrange)
-                                .frame(width: geo.size.width * saved.progress)
+                    if let saved, saved.progress > 0 {
+                        VStack {
+                            Spacer()
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(.white.opacity(0.25))
+                                    Rectangle()
+                                        .fill(KPTheme.accentOrange)
+                                        .frame(width: geo.size.width * saved.progress)
+                                }
+                            }
+                            .frame(height: 3)
                         }
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .frame(height: 3)
                 }
+                .frame(width: 118, height: 68)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("\(episode.id). \(episode.title)")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    Text(saved != nil ? "Остановились на \(saved!.formattedTimecode)" : "\(episode.durationMinutes) мин")
+                        .font(.caption)
+                        .foregroundStyle(saved != nil ? KPTheme.accentOrangeLight : KPTheme.textSecondary)
+                }
+
+                Spacer(minLength: 0)
             }
-            .padding(14)
+            .padding(10)
             .background(KPTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }

@@ -107,32 +107,30 @@ final class SearchAggregator {
                 ("m_thriller", "Триллеры", 53),
                 ("m_drama", "Драмы", 18)
             ]
-            return await fetchTMDBShelves(mediaType: "movie", specs: specs)
-        } else {
-            let specs: [(id: String, title: String, query: String)] = [
-                ("m_pop", "Популярные фильмы", "фильм"),
-                ("m_scifi", "Фантастика", "фантастика"),
-                ("m_action", "Боевики", "боевик"),
-                ("m_comedy", "Комедии", "комедия"),
-                ("m_thriller", "Триллеры", "триллер"),
-                ("m_drama", "Драмы", "драма")
-            ]
-
-            var ordered: [(Int, MediaShelf)] = []
-            await withTaskGroup(of: (Int, MediaShelf?).self) { group in
-                for (idx, spec) in specs.enumerated() {
-                    group.addTask {
-                        let items = (try? await ITunesCatalogClient.search(query: spec.query, limit: 15)) ?? []
-                        guard !items.isEmpty else { return (idx, nil) }
-                        return (idx, MediaShelf(id: spec.id, title: spec.title, items: items))
-                    }
-                }
-                for await (idx, shelf) in group {
-                    if let shelf { ordered.append((idx, shelf)) }
-                }
+            let tmdbShelves = await fetchTMDBShelves(mediaType: "movie", specs: specs)
+            if !tmdbShelves.isEmpty {
+                return tmdbShelves
             }
-            return ordered.sorted { $0.0 < $1.0 }.map(\.1)
         }
+
+        let specs: [(id: String, title: String, query: String)] = [
+            ("m_pop", "Популярные фильмы", "2024"),
+            ("m_action", "Боевики", "боевик"),
+            ("m_scifi", "Фантастика", "фантастика"),
+            ("m_comedy", "Комедии", "комедия"),
+            ("m_thriller", "Триллеры", "триллер"),
+            ("m_drama", "Драмы", "драма")
+        ]
+
+        var shelves: [MediaShelf] = []
+        for spec in specs {
+            let items = (try? await ITunesCatalogClient.search(query: spec.query, limit: 15)) ?? []
+            if !items.isEmpty {
+                shelves.append(MediaShelf(id: spec.id, title: spec.title, items: items))
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        return shelves
     }
 
     private func loadSeriesShelves() async -> [MediaShelf] {
@@ -145,37 +143,39 @@ final class SearchAggregator {
                 ("s_comedy", "Комедии", 35),
                 ("s_mystery", "Детективы", 9648)
             ]
-            return await fetchTMDBShelves(mediaType: "tv", specs: specs)
-        } else {
-            // Загружаем топ сериалов за один запрос и раскладываем по поджанрам с русским переводом
-            let allShows = (try? await TVMazeClient.fetchTopCatalog()) ?? []
-            guard !allShows.isEmpty else { return [] }
-
-            let specs: [(id: String, title: String, matchGenres: [String])] = [
-                ("s_pop", "Популярные сериалы", []),
-                ("s_crime", "Криминал и триллеры", ["криминал", "триллер"]),
-                ("s_drama", "Драмы", ["драма"]),
-                ("s_scifi", "Фантастика и фэнтези", ["фантастика", "фэнтези"]),
-                ("s_comedy", "Комедии", ["комедия"]),
-                ("s_action", "Боевики и приключения", ["боевик", "приключения"])
-            ]
-
-            var shelves: [MediaShelf] = []
-            for spec in specs {
-                let filtered: [MediaSearchResult]
-                if spec.matchGenres.isEmpty {
-                    filtered = Array(allShows.prefix(15))
-                } else {
-                    filtered = Array(allShows.filter { item in
-                        spec.matchGenres.contains { item.genre.localizedCaseInsensitiveContains($0) }
-                    }.prefix(15))
-                }
-                if !filtered.isEmpty {
-                    shelves.append(MediaShelf(id: spec.id, title: spec.title, items: filtered))
-                }
+            let tmdbShelves = await fetchTMDBShelves(mediaType: "tv", specs: specs)
+            if !tmdbShelves.isEmpty {
+                return tmdbShelves
             }
-            return shelves
         }
+
+        let allShows = (try? await TVMazeClient.fetchTopCatalog()) ?? []
+        guard !allShows.isEmpty else { return [] }
+
+        let specs: [(id: String, title: String, matchGenres: [String])] = [
+            ("s_pop", "Популярные сериалы", []),
+            ("s_crime", "Криминал и триллеры", ["криминал", "триллер"]),
+            ("s_drama", "Драмы", ["драма"]),
+            ("s_scifi", "Фантастика и фэнтези", ["фантастика", "фэнтези"]),
+            ("s_comedy", "Комедии", ["комедия"]),
+            ("s_action", "Боевики и приключения", ["боевик", "приключения"])
+        ]
+
+        var shelves: [MediaShelf] = []
+        for spec in specs {
+            let filtered: [MediaSearchResult]
+            if spec.matchGenres.isEmpty {
+                filtered = Array(allShows.prefix(15))
+            } else {
+                filtered = Array(allShows.filter { item in
+                    spec.matchGenres.contains { item.genre.localizedCaseInsensitiveContains($0) }
+                }.prefix(15))
+            }
+            if !filtered.isEmpty {
+                shelves.append(MediaShelf(id: spec.id, title: spec.title, items: filtered))
+            }
+        }
+        return shelves
     }
 
     private func loadAnimeShelves() async -> ([MediaShelf], [String: Int]) {
@@ -230,7 +230,7 @@ final class SearchAggregator {
         return ordered.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
-    // MARK: - Единый поиск (Фильмы + Сериалы + Аниме на русском)
+    // MARK: - Единый поиск
 
     @MainActor
     func searchAll(query: String) async {
@@ -257,8 +257,13 @@ final class SearchAggregator {
 
             if hasTMDB {
                 group.addTask {
-                    let items = (try? await TMDBClient.search(query: trimmed, apiKey: key)) ?? []
-                    return (items, [:])
+                    let tmdbItems = (try? await TMDBClient.search(query: trimmed, apiKey: key)) ?? []
+                    if !tmdbItems.isEmpty {
+                        return (tmdbItems, [:])
+                    }
+                    async let movies = (try? await ITunesCatalogClient.search(query: trimmed, limit: 20)) ?? []
+                    async let shows = (try? await TVMazeClient.searchRussianFriendly(query: trimmed)) ?? []
+                    return (await movies + shows, [:])
                 }
             } else {
                 group.addTask {
@@ -277,7 +282,8 @@ final class SearchAggregator {
             }
         }
 
-        results = found
+        var seen = Set<String>()
+        results = found.filter { seen.insert($0.normalizedKey).inserted }
         isSearching = false
     }
 
@@ -296,7 +302,14 @@ final class SearchAggregator {
                     name: direct.voiceoverName,
                     seasons: [
                         SeasonOption(id: 1, episodes: [
-                            EpisodeOption(id: 1, title: direct.title, durationMinutes: 90, streamURL: url, isDirectStream: true)
+                            EpisodeOption(
+                                id: 1,
+                                title: direct.title,
+                                durationMinutes: 90,
+                                streamURL: url,
+                                isDirectStream: true,
+                                previewURL: item.backdropURL ?? item.posterURL
+                            )
                         ])
                     ]
                 )
@@ -306,7 +319,7 @@ final class SearchAggregator {
         let rawSeasons = await loadSeasonsStructure(for: item)
         let isAnime = item.normalizedKey.hasPrefix("shiki_")
         let voiceoverNames = isAnime
-            ? ["Русская озвучка", "Субтитры", "Оригинал"]
+            ? ["AniLibria (Нативный HLS)", "AniDub", "Студийная Банда", "Dream Cast", "JAM", "Субтитры"]
             : ["Дубляж", "Русская озвучка", "Субтитры", "Оригинал"]
 
         let placeholderURL = URL(string: "https://rutube.ru")!
@@ -319,7 +332,8 @@ final class SearchAggregator {
                         title: ep.title,
                         durationMinutes: ep.duration,
                         streamURL: placeholderURL,
-                        isDirectStream: false
+                        isDirectStream: false,
+                        previewURL: ep.previewURL
                     )
                 }
                 return SeasonOption(id: seasonData.seasonNumber, episodes: episodes)
@@ -328,19 +342,33 @@ final class SearchAggregator {
         }
     }
 
+    private struct RawEpisodeInfo {
+        let number: Int
+        let title: String
+        let duration: Int
+        let previewURL: URL?
+    }
+
     private struct RawSeasonData {
         let seasonNumber: Int
-        let episodes: [(number: Int, title: String, duration: Int)]
+        let episodes: [RawEpisodeInfo]
     }
 
     private func loadSeasonsStructure(for item: MediaSearchResult) async -> [RawSeasonData] {
+        let fallbackPreview = item.backdropURL ?? item.posterURL
+
         guard item.isSeries else {
-            return [RawSeasonData(seasonNumber: 1, episodes: [(1, item.title, 110)])]
+            return [RawSeasonData(
+                seasonNumber: 1,
+                episodes: [RawEpisodeInfo(number: 1, title: item.title, duration: 110, previewURL: fallbackPreview)]
+            )]
         }
 
         if item.normalizedKey.hasPrefix("shiki_") {
             let count = max(1, animeEpisodeCounts[item.normalizedKey] ?? 12)
-            let eps = (1...count).map { ($0, "Серия \($0)", 24) }
+            let eps = (1...count).map {
+                RawEpisodeInfo(number: $0, title: "Серия \($0)", duration: 24, previewURL: fallbackPreview)
+            }
             return [RawSeasonData(seasonNumber: 1, episodes: eps)]
         }
 
@@ -348,7 +376,14 @@ final class SearchAggregator {
            let tvId = Int(item.normalizedKey.replacingOccurrences(of: "tmdb_tv_", with: "")) {
             let detailed = (try? await TMDBClient.fetchSeasonsWithRussianEpisodes(tvId: tvId, apiKey: tmdbKey)) ?? []
             if !detailed.isEmpty {
-                return detailed.map { RawSeasonData(seasonNumber: $0.season, episodes: $0.episodes) }
+                return detailed.map { s in
+                    RawSeasonData(
+                        seasonNumber: s.season,
+                        episodes: s.episodes.map {
+                            RawEpisodeInfo(number: $0.number, title: $0.title, duration: $0.duration, previewURL: $0.previewURL ?? fallbackPreview)
+                        }
+                    )
+                }
             }
         }
 
@@ -356,11 +391,20 @@ final class SearchAggregator {
            let showId = Int(item.normalizedKey.replacingOccurrences(of: "tvmaze_", with: "")) {
             let grouped = (try? await TVMazeClient.fetchRussianEpisodes(showId: showId)) ?? []
             if !grouped.isEmpty {
-                return grouped.map { RawSeasonData(seasonNumber: $0.season, episodes: $0.episodes) }
+                return grouped.map { s in
+                    RawSeasonData(
+                        seasonNumber: s.season,
+                        episodes: s.episodes.map {
+                            RawEpisodeInfo(number: $0.number, title: $0.title, duration: $0.duration, previewURL: $0.previewURL ?? fallbackPreview)
+                        }
+                    )
+                }
             }
         }
 
-        let fallback = (1...10).map { ($0, "Серия \($0)", 45) }
+        let fallback = (1...10).map {
+            RawEpisodeInfo(number: $0, title: "Серия \($0)", duration: 45, previewURL: fallbackPreview)
+        }
         return [RawSeasonData(seasonNumber: 1, episodes: fallback)]
     }
 }
@@ -397,28 +441,13 @@ private actor TranslationCache {
 
 private enum RussianTextHelper {
     static let genreMap: [String: String] = [
-        "drama": "драма",
-        "crime": "криминал",
-        "comedy": "комедия",
-        "science-fiction": "фантастика",
-        "sci-fi": "фантастика",
-        "fantasy": "фэнтези",
-        "thriller": "триллер",
-        "action": "боевик",
-        "adventure": "приключения",
-        "mystery": "детектив",
-        "horror": "ужасы",
-        "romance": "мелодрама",
-        "supernatural": "мистика",
-        "war": "военный",
-        "history": "история",
-        "family": "семейный",
-        "anime": "аниме",
-        "medical": "медицина",
-        "legal": "юридический",
-        "espionage": "шпионский",
-        "music": "музыка",
-        "western": "вестерн"
+        "drama": "драма", "crime": "криминал", "comedy": "комедия",
+        "science-fiction": "фантастика", "sci-fi": "фантастика", "fantasy": "фэнтези",
+        "thriller": "триллер", "action": "боевик", "adventure": "приключения",
+        "mystery": "детектив", "horror": "ужасы", "romance": "мелодрама",
+        "supernatural": "мистика", "war": "военный", "history": "история",
+        "family": "семейный", "anime": "аниме", "medical": "медицина",
+        "legal": "юридический", "espionage": "шпионский", "music": "музыка", "western": "вестерн"
     ]
 
     static let knownSeriesRuByEn: [String: String] = [
@@ -458,39 +487,18 @@ private enum RussianTextHelper {
         "gotham": "Готэм",
         "hannibal": "Ганнибал",
         "sons of anarchy": "Сыны анархии",
-        "boardwalk empire": "Подпольная империя",
         "silicon valley": "Кремниевая долина",
-        "person of interest": "В поле зрения",
-        "stargate sg-1": "Звёздные врата: ЗВ-1",
-        "battlestar galactica": "Звёздный крейсер «Галактика»",
-        "buffy the vampire slayer": "Баффи — истребительница вампиров",
         "doctor who": "Доктор Кто",
-        "fringe": "Грань",
-        "homeland": "Родина",
-        "house of cards": "Карточный домик",
-        "mad men": "Безумцы",
-        "orange is the new black": "Оранжевый — хит сезона",
         "suits": "Форс-мажоры",
         "the 100": "Сотня",
         "the blacklist": "Чёрный список",
         "the mentalist": "Менталист",
         "the vampire diaries": "Дневники вампира",
         "twin peaks": "Твин Пикс",
-        "firefly": "Светлячок",
         "futurama": "Футурама",
         "south park": "Южный Парк",
         "the simpsons": "Симпсоны",
-        "avatar: the last airbender": "Аватар: Легенда об Аанге",
-        "the x-files": "Секретные материалы",
-        "band of brothers": "Братья по оружию",
-        "brooklyn nine-nine": "Бруклин 9-9",
-        "modern family": "Американская семейка",
         "scrubs": "Клиника",
-        "californication": "Блудливая Калифорния",
-        "banshee": "Банши",
-        "spartacus": "Спартак",
-        "rome": "Рим",
-        "bojack horseman": "Конь БоДжек",
         "arcane": "Аркейн",
         "the last of us": "Одни из нас",
         "wednesday": "Уэнсдей",
@@ -515,18 +523,34 @@ private enum RussianTextHelper {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !hasCyrillic(trimmed) else { return trimmed }
 
-        if let known = knownRussianTitle(for: trimmed) {
-            return known
-        }
+        if let known = knownRussianTitle(for: trimmed) { return known }
 
         let cacheKey = "ru:\(trimmed)"
-        if let cached = await TranslationCache.shared.get(cacheKey) {
-            return cached
-        }
+        if let cached = await TranslationCache.shared.get(cacheKey) { return cached }
 
-        let translated = await callTranslateAPI(text: trimmed, from: "en", to: "ru") ?? trimmed
+        let translated = await callTranslateAPI(text: trimmed, from: "en", to: "ru", maxChars: 450) ?? trimmed
         await TranslationCache.shared.set(cacheKey, value: translated)
         return translated
+    }
+
+    static func translateBatchToRussian(_ titles: [String]) async -> [String] {
+        guard !titles.isEmpty else { return [] }
+        let joined = titles.joined(separator: "\n")
+        let cacheKey = "batch:\(joined)"
+
+        if let cached = await TranslationCache.shared.get(cacheKey) {
+            let parts = cached.components(separatedBy: "\n")
+            if parts.count == titles.count { return parts }
+        }
+
+        if let translated = await callTranslateAPI(text: joined, from: "en", to: "ru", maxChars: 2500) {
+            let parts = translated.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if parts.count == titles.count {
+                await TranslationCache.shared.set(cacheKey, value: parts.joined(separator: "\n"))
+                return parts
+            }
+        }
+        return titles
     }
 
     static func translateQueryToEnglish(_ query: String) async -> String {
@@ -539,28 +563,26 @@ private enum RussianTextHelper {
         }
 
         let cacheKey = "en:\(lower)"
-        if let cached = await TranslationCache.shared.get(cacheKey) {
-            return cached
-        }
+        if let cached = await TranslationCache.shared.get(cacheKey) { return cached }
 
-        let translated = await callTranslateAPI(text: trimmed, from: "ru", to: "en") ?? trimmed
+        let translated = await callTranslateAPI(text: trimmed, from: "ru", to: "en", maxChars: 200) ?? trimmed
         await TranslationCache.shared.set(cacheKey, value: translated)
         return translated
     }
 
-    private static func callTranslateAPI(text: String, from: String, to: String) async -> String? {
+    private static func callTranslateAPI(text: String, from: String, to: String, maxChars: Int) async -> String? {
         var components = URLComponents(string: "https://translate.googleapis.com/translate_a/single")
         components?.queryItems = [
             URLQueryItem(name: "client", value: "gtx"),
             URLQueryItem(name: "sl", value: from),
             URLQueryItem(name: "tl", value: to),
             URLQueryItem(name: "dt", value: "t"),
-            URLQueryItem(name: "q", value: String(text.prefix(450)))
+            URLQueryItem(name: "q", value: String(text.prefix(maxChars)))
         ]
         guard let url = components?.url else { return nil }
 
         var req = URLRequest(url: url)
-        req.timeoutInterval = 4
+        req.timeoutInterval = 5
 
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let root = try? JSONSerialization.jsonObject(with: data) as? [Any],
@@ -573,7 +595,7 @@ private enum RussianTextHelper {
     }
 }
 
-// MARK: - Shikimori API (Аниме на русском с поджанрами)
+// MARK: - Shikimori API (Аниме на русском)
 
 private enum ShikimoriClient {
     struct AnimeItem: Decodable {
@@ -591,9 +613,7 @@ private enum ShikimoriClient {
 
     static func fetchByGenre(genreId: Int?) async throws -> ([MediaSearchResult], [String: Int]) {
         var urlStr = "https://shikimori.one/api/animes?limit=15&order=popularity&status=released"
-        if let genreId {
-            urlStr += "&genre=\(genreId)"
-        }
+        if let genreId { urlStr += "&genre=\(genreId)" }
         guard let url = URL(string: urlStr) else { return ([], [:]) }
         return try await fetch(url: url)
     }
@@ -647,7 +667,7 @@ private enum ShikimoriClient {
     }
 }
 
-// MARK: - TVMaze API (Сериалы с русским переводом)
+// MARK: - TVMaze API (HD-обложки original + превью и русские названия серий)
 
 private enum TVMazeClient {
     struct SearchEntry: Decodable { let show: Show }
@@ -667,6 +687,7 @@ private enum TVMazeClient {
         let number: Int?
         let name: String
         let runtime: Int?
+        let image: Show.ImageInfo?
     }
 
     static func fetchTopCatalog() async throws -> [MediaSearchResult] {
@@ -674,9 +695,8 @@ private enum TVMazeClient {
         let (data, _) = try await URLSession.shared.data(from: url)
         let decoded = try JSONDecoder().decode([Show].self, from: data)
 
-        // Берём лучшие по рейтингу сериалы (включая известные русскоязычные хиты)
         let sorted = decoded
-            .filter { ($0.rating?.average ?? 0) >= 7.5 && $0.image?.medium != nil }
+            .filter { ($0.rating?.average ?? 0) >= 7.5 && ($0.image?.original != nil || $0.image?.medium != nil) }
             .sorted { lhs, rhs in
                 let lKnown = RussianTextHelper.knownRussianTitle(for: lhs.name) != nil
                 let rKnown = RussianTextHelper.knownRussianTitle(for: rhs.name) != nil
@@ -691,6 +711,7 @@ private enum TVMazeClient {
             let cleanSummary = (show.summary ?? "Описание отсутствует.")
                 .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             let year = String((show.premiered ?? "").prefix(4))
+            let hiRes = (show.image?.original ?? show.image?.medium).flatMap { URL(string: $0) }
 
             mapped.append(MediaSearchResult(
                 id: "tvmaze_\(show.id)",
@@ -703,8 +724,8 @@ private enum TVMazeClient {
                 genre: RussianTextHelper.translateGenres(show.genres),
                 description: cleanSummary,
                 isSeries: true,
-                posterURL: show.image?.medium.flatMap { URL(string: $0) },
-                backdropURL: show.image?.original.flatMap { URL(string: $0) },
+                posterURL: hiRes,
+                backdropURL: hiRes,
                 pageURL: URL(string: "https://www.tvmaze.com/shows/\(show.id)")!
             ))
         }
@@ -732,6 +753,7 @@ private enum TVMazeClient {
                         ? "Описание отсутствует."
                         : await RussianTextHelper.translateToRussian(cleanSummary)
                     let year = String((show.premiered ?? "").prefix(4))
+                    let hiRes = (show.image?.original ?? show.image?.medium).flatMap { URL(string: $0) }
 
                     let result = MediaSearchResult(
                         id: "tvmaze_\(show.id)",
@@ -744,37 +766,58 @@ private enum TVMazeClient {
                         genre: RussianTextHelper.translateGenres(show.genres),
                         description: ruSummary,
                         isSeries: true,
-                        posterURL: show.image?.medium.flatMap { URL(string: $0) },
-                        backdropURL: show.image?.original.flatMap { URL(string: $0) },
+                        posterURL: hiRes,
+                        backdropURL: hiRes,
                         pageURL: URL(string: "https://www.tvmaze.com/shows/\(show.id)")!
                     )
                     return (idx, result)
                 }
             }
-            for await pair in group {
-                localized.append(pair)
-            }
+            for await pair in group { localized.append(pair) }
         }
         return localized.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
-    static func fetchRussianEpisodes(showId: Int) async throws -> [(season: Int, episodes: [(number: Int, title: String, duration: Int)])] {
+    static func fetchRussianEpisodes(showId: Int) async throws -> [(season: Int, episodes: [(number: Int, title: String, duration: Int, previewURL: URL?)])] {
         guard let url = URL(string: "https://api.tvmaze.com/shows/\(showId)/episodes") else { return [] }
         let (data, _) = try await URLSession.shared.data(from: url)
         let decoded = try JSONDecoder().decode([EpisodeDTO].self, from: data)
 
         let grouped = Dictionary(grouping: decoded) { $0.season }
-        return grouped.keys.sorted().map { seasonNum in
-            let eps = (grouped[seasonNum] ?? []).enumerated().map { idx, ep in
-                let num = ep.number ?? (idx + 1)
-                return (number: num, title: "Серия \(num)", duration: ep.runtime ?? 45)
+        let sortedSeasons = grouped.keys.sorted()
+
+        var result: [(season: Int, episodes: [(number: Int, title: String, duration: Int, previewURL: URL?)])] = []
+
+        await withTaskGroup(of: (Int, [(number: Int, title: String, duration: Int, previewURL: URL?)]).self) { group in
+            for seasonNum in sortedSeasons {
+                let rawEps = grouped[seasonNum] ?? []
+                group.addTask {
+                    let engNames = rawEps.enumerated().map { idx, ep in
+                        ep.name.isEmpty ? "Episode \(ep.number ?? (idx + 1))" : ep.name
+                    }
+                    let ruNames = await RussianTextHelper.translateBatchToRussian(engNames)
+
+                    let mapped = rawEps.enumerated().map { idx, ep in
+                        let num = ep.number ?? (idx + 1)
+                        let ruTitle = ruNames.indices.contains(idx) && !ruNames[idx].isEmpty
+                            ? ruNames[idx]
+                            : "Серия \(num)"
+                        let preview = (ep.image?.original ?? ep.image?.medium).flatMap { URL(string: $0) }
+                        return (number: num, title: ruTitle, duration: ep.runtime ?? 45, previewURL: preview)
+                    }
+                    return (seasonNum, mapped)
+                }
             }
-            return (season: seasonNum, episodes: eps)
+            for await pair in group {
+                result.append((season: pair.0, episodes: pair.1))
+            }
         }
+
+        return result.sorted { $0.season < $1.season }
     }
 }
 
-// MARK: - iTunes API (Фильмы на русском)
+// MARK: - iTunes API (HD-обложки 1000x1000, регион KZ с русским каталогом + откат на US)
 
 private enum ITunesCatalogClient {
     struct Response: Decodable { let results: [Item] }
@@ -791,17 +834,47 @@ private enum ITunesCatalogClient {
     }
 
     static func search(query: String, limit: Int = 20) async throws -> [MediaSearchResult] {
-        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://itunes.apple.com/search?term=\(encoded)&country=ru&lang=ru_ru&media=movie&limit=\(limit)") else { return [] }
+        let kzResults = await fetch(term: query, country: "kz", limit: limit)
+        if !kzResults.isEmpty { return kzResults }
 
-        let (data, _) = try await URLSession.shared.data(from: url)
-        let decoded = try JSONDecoder().decode(Response.self, from: data)
+        let usResults = await fetch(term: query, country: "us", limit: limit)
+        if !usResults.isEmpty { return usResults }
+
+        if RussianTextHelper.hasCyrillic(query) {
+            let engQuery = await RussianTextHelper.translateQueryToEnglish(query)
+            if engQuery.lowercased() != query.lowercased() {
+                return await fetch(term: engQuery, country: "us", limit: limit)
+            }
+        }
+        return []
+    }
+
+    private static func fetch(term: String, country: String, limit: Int) async -> [MediaSearchResult] {
+        var components = URLComponents(string: "https://itunes.apple.com/search")
+        components?.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "country", value: country),
+            URLQueryItem(name: "lang", value: "ru_ru"),
+            URLQueryItem(name: "media", value: "movie"),
+            URLQueryItem(name: "entity", value: "movie"),
+            URLQueryItem(name: "limit", value: "\(limit)")
+        ]
+        guard let url = components?.url else { return [] }
+
+        var req = URLRequest(url: url)
+        req.setValue("KinoStreamApp/1.0", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 10
+
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let decoded = try? JSONDecoder().decode(Response.self, from: data) else {
+            return []
+        }
 
         return decoded.results.compactMap { item in
             guard let title = item.trackName ?? item.collectionName else { return nil }
             let rawId = item.trackId ?? item.collectionId ?? title.hashValue
             let year = String((item.releaseDate ?? "").prefix(4))
-            let hiResPoster = item.artworkUrl100?.replacingOccurrences(of: "100x100bb", with: "600x600bb")
+            let hiResPoster = item.artworkUrl100?.replacingOccurrences(of: "100x100bb", with: "1000x1000bb")
 
             return MediaSearchResult(
                 id: "itunes_\(rawId)",
@@ -822,7 +895,7 @@ private enum ITunesCatalogClient {
     }
 }
 
-// MARK: - TMDB API (100% русские фильмы, сериалы, поджанры и названия серий)
+// MARK: - TMDB API (HD-обложки w780/w1280 + русские названия и превью still_path серий)
 
 private enum TMDBClient {
     struct SearchResponse: Decodable { let results: [Item] }
@@ -846,14 +919,17 @@ private enum TMDBClient {
     }
     struct SeasonDetails: Decodable {
         let episodes: [EpisodeInfo]?
-        struct EpisodeInfo: Decodable { let episode_number: Int; let name: String?; let runtime: Int? }
+        struct EpisodeInfo: Decodable {
+            let episode_number: Int
+            let name: String?
+            let runtime: Int?
+            let still_path: String?
+        }
     }
 
     static func discover(mediaType: String, genreId: Int?, apiKey: String) async throws -> [MediaSearchResult] {
         var urlStr = "https://api.themoviedb.org/3/discover/\(mediaType)?api_key=\(apiKey)&language=ru-RU&sort_by=popularity.desc&vote_count.gte=100"
-        if let genreId {
-            urlStr += "&with_genres=\(genreId)"
-        }
+        if let genreId { urlStr += "&with_genres=\(genreId)" }
         guard let url = URL(string: urlStr) else { return [] }
         let (data, _) = try await URLSession.shared.data(from: url)
         let decoded = try JSONDecoder().decode(SearchResponse.self, from: data)
@@ -868,15 +944,15 @@ private enum TMDBClient {
         return mapItems(decoded.results, forcedType: nil)
     }
 
-    static func fetchSeasonsWithRussianEpisodes(tvId: Int, apiKey: String) async throws -> [(season: Int, episodes: [(number: Int, title: String, duration: Int)])] {
+    static func fetchSeasonsWithRussianEpisodes(tvId: Int, apiKey: String) async throws -> [(season: Int, episodes: [(number: Int, title: String, duration: Int, previewURL: URL?)])] {
         guard let tvURL = URL(string: "https://api.themoviedb.org/3/tv/\(tvId)?api_key=\(apiKey)&language=ru-RU") else { return [] }
         let (tvData, _) = try await URLSession.shared.data(from: tvURL)
         let tvDecoded = try JSONDecoder().decode(TVDetails.self, from: tvData)
 
         let validSeasons = (tvDecoded.seasons ?? []).filter { $0.season_number > 0 && $0.episode_count > 0 }
-        var result: [(season: Int, episodes: [(number: Int, title: String, duration: Int)])] = []
+        var result: [(season: Int, episodes: [(number: Int, title: String, duration: Int, previewURL: URL?)])] = []
 
-        await withTaskGroup(of: (Int, [(number: Int, title: String, duration: Int)]).self) { group in
+        await withTaskGroup(of: (Int, [(number: Int, title: String, duration: Int, previewURL: URL?)]).self) { group in
             for season in validSeasons {
                 group.addTask {
                     let sNum = season.season_number
@@ -884,12 +960,14 @@ private enum TMDBClient {
                           let (sData, _) = try? await URLSession.shared.data(from: sURL),
                           let sDecoded = try? JSONDecoder().decode(SeasonDetails.self, from: sData),
                           let eps = sDecoded.episodes, !eps.isEmpty else {
-                        let fallback = (1...season.episode_count).map { ($0, "Серия \($0)", 45) }
+                        let fallback: [(number: Int, title: String, duration: Int, previewURL: URL?)] =
+                            (1...season.episode_count).map { ($0, "Серия \($0)", 45, nil) }
                         return (sNum, fallback)
                     }
                     let mapped = eps.map { ep in
                         let name = (ep.name?.isEmpty == false) ? ep.name! : "Серия \(ep.episode_number)"
-                        return (number: ep.episode_number, title: name, duration: ep.runtime ?? 45)
+                        let preview = ep.still_path.flatMap { URL(string: "https://image.tmdb.org/t/p/w500\($0)") }
+                        return (number: ep.episode_number, title: name, duration: ep.runtime ?? 45, previewURL: preview)
                     }
                     return (sNum, mapped)
                 }
@@ -923,8 +1001,8 @@ private enum TMDBClient {
                 genre: isSeries ? "сериал" : "фильм",
                 description: (item.overview?.isEmpty == false) ? item.overview! : "Описание отсутствует.",
                 isSeries: isSeries,
-                posterURL: item.poster_path.flatMap { URL(string: "https://image.tmdb.org/t/p/w500\($0)") },
-                backdropURL: item.backdrop_path.flatMap { URL(string: "https://image.tmdb.org/t/p/w780\($0)") },
+                posterURL: item.poster_path.flatMap { URL(string: "https://image.tmdb.org/t/p/w780\($0)") },
+                backdropURL: item.backdrop_path.flatMap { URL(string: "https://image.tmdb.org/t/p/w1280\($0)") },
                 pageURL: URL(string: "https://rutube.ru")!
             )
         }

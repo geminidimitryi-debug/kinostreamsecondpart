@@ -14,6 +14,8 @@ final class PlayerSettings {
         static let outroDurationSeconds = "kp_outroDurationSeconds"
         static let tmdbApiKey = "kp_tmdbApiKey"
         static let vkAccessToken = "kp_vkAccessToken"
+        static let kodikApiToken = "kp_kodikApiToken"
+        static let shamelessSiteTemplate = "kp_shamelessSiteTemplate"
         static let defaultSourceRaw = "kp_defaultSourceRaw"
         static let githubRepo = "kp_githubRepo"
         static let githubToken = "kp_githubToken"
@@ -43,6 +45,12 @@ final class PlayerSettings {
     var vkAccessToken: String {
         didSet { UserDefaults.standard.set(vkAccessToken, forKey: Keys.vkAccessToken) }
     }
+    var kodikApiToken: String {
+        didSet { UserDefaults.standard.set(kodikApiToken, forKey: Keys.kodikApiToken) }
+    }
+    var shamelessSiteTemplate: String {
+        didSet { UserDefaults.standard.set(shamelessSiteTemplate, forKey: Keys.shamelessSiteTemplate) }
+    }
     var defaultSourceRaw: String {
         didSet { UserDefaults.standard.set(defaultSourceRaw, forKey: Keys.defaultSourceRaw) }
     }
@@ -68,6 +76,11 @@ final class PlayerSettings {
         return local.isEmpty ? SourcesConfig.vkAccessToken.trimmingCharacters(in: .whitespacesAndNewlines) : local
     }
 
+    var effectiveKodikToken: String {
+        let local = kodikApiToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        return local.isEmpty ? SourcesConfig.kodikApiToken.trimmingCharacters(in: .whitespacesAndNewlines) : local
+    }
+
     private init() {
         let defaults = UserDefaults.standard
         self.skipIntroEnabled = defaults.object(forKey: Keys.skipIntroEnabled) as? Bool ?? true
@@ -80,6 +93,8 @@ final class PlayerSettings {
         self.outroDurationSeconds = savedOutro > 0 ? savedOutro : 90
         self.tmdbApiKey = defaults.string(forKey: Keys.tmdbApiKey) ?? ""
         self.vkAccessToken = defaults.string(forKey: Keys.vkAccessToken) ?? ""
+        self.kodikApiToken = defaults.string(forKey: Keys.kodikApiToken) ?? ""
+        self.shamelessSiteTemplate = defaults.string(forKey: Keys.shamelessSiteTemplate) ?? ""
         self.defaultSourceRaw = defaults.string(forKey: Keys.defaultSourceRaw) ?? "auto"
         self.githubRepo = defaults.string(forKey: Keys.githubRepo) ?? ""
         self.githubToken = defaults.string(forKey: Keys.githubToken) ?? ""

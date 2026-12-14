@@ -33,6 +33,7 @@ struct EpisodeOption: Identifiable, Hashable, Sendable {
     let durationMinutes: Int
     let streamURL: URL
     let isDirectStream: Bool
+    var previewURL: URL? = nil
 }
 
 struct VoiceoverStreamOption: Identifiable, Hashable, Sendable {

@@ -87,8 +87,60 @@ enum AutoStreamResolver {
         episode: Int,
         voiceover: String,
         preferredSource: MediaSourcePreference = .auto,
-        blockedIds: Set<String> = []
+        blockedIds: Set<String> = [],
+        normalizedKey: String = ""
     ) async -> [ResolvedVideo] {
+
+        // 0. Проверяем персональный сайт для конкретного сериала (например, «Бесстыжие»)
+        if let customSiteVideo = await resolveTitleSiteOverride(
+            title: title,
+            originalTitle: originalTitle,
+            season: season,
+            episode: episode
+        ) {
+            return [customSiteVideo]
+        }
+
+        // 1. Для аниме сначала пробуем специализированные источники (AniLibria HLS + Kodik со всеми озвучками)
+        var specialAnimeVideos: [ResolvedVideo] = []
+        if isAnime && preferredSource == .auto {
+            let shikiId = normalizedKey.hasPrefix("shiki_")
+                ? normalizedKey.replacingOccurrences(of: "shiki_", with: "")
+                : nil
+
+            async let kodikTask = AnimeSourcesResolver.resolveKodik(
+                shikimoriId: shikiId,
+                title: title,
+                season: season,
+                episode: episode,
+                preferredVoiceover: voiceover
+            )
+            async let anilibriaTask = AnimeSourcesResolver.resolveAniLibria(
+                title: title,
+                originalTitle: originalTitle,
+                season: season,
+                episode: episode
+            )
+
+            let kodikFound = await kodikTask
+            let anilibriaFound = await anilibriaTask
+
+            let wantsAniLibria = voiceover.lowercased().contains("anilibria")
+            if wantsAniLibria, let al = anilibriaFound, !blockedIds.contains(al.id) {
+                specialAnimeVideos.append(al)
+            }
+            specialAnimeVideos.append(contentsOf: kodikFound.filter { !blockedIds.contains($0.id) })
+            if !wantsAniLibria, let al = anilibriaFound, !blockedIds.contains(al.id) {
+                specialAnimeVideos.append(al)
+            }
+
+            // Если уже нашли точный AniLibria HLS (для выбранной озвучки) или Kodik — отдаём сразу!
+            if !specialAnimeVideos.isEmpty && (wantsAniLibria || !kodikFound.isEmpty) {
+                return Array(specialAnimeVideos.prefix(8))
+            }
+        }
+
+        // 2. Поиск по RuTube и VK Видео
         let durationRange: ClosedRange<Int>
         if isAnime && isSeries {
             durationRange = 900...2700
@@ -98,6 +150,10 @@ enum AutoStreamResolver {
             durationRange = 3600...16000
         }
 
+        let cleanVoiceover = voiceover
+            .replacingOccurrences(of: "(Нативный HLS)", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
         let queries = buildQueries(
             title: title,
             originalTitle: originalTitle,
@@ -106,7 +162,7 @@ enum AutoStreamResolver {
             isAnime: isAnime,
             season: season,
             episode: episode,
-            voiceover: voiceover
+            voiceover: cleanVoiceover
         )
 
         var allCandidates: [ResolvedVideo] = []
@@ -133,15 +189,14 @@ enum AutoStreamResolver {
             isSeries: isSeries,
             season: season,
             episode: episode,
-            voiceover: voiceover,
+            voiceover: cleanVoiceover,
             durationRange: durationRange,
             blockedIds: blockedIds
         )
 
         let top = Array(strictResults.prefix(6))
-        guard !top.isEmpty else { return [] }
 
-        // Пробуем извлечь прямой поток (.m3u8/.mp4) для запуска в CustomApplePlayerView без интерфейса RuTube
+        // Пробуем извлечь прямой поток (.m3u8/.mp4) для запуска в CustomApplePlayerView
         var enriched: [ResolvedVideo] = []
         await withTaskGroup(of: (Int, ResolvedVideo).self) { group in
             for (idx, video) in top.enumerated() {
@@ -164,16 +219,120 @@ enum AutoStreamResolver {
             }
         }
 
-        return enriched.sorted { lhs, rhs in
+        var combined = specialAnimeVideos + enriched
+        combined.sort { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             return lhs.durationSeconds > rhs.durationSeconds
         }
+
+        // 3. Гарантированный фолбэк для VK Видео: если пользователь выбрал «Только VK Видео»,
+        //    а API/HTML не отдали прямую ссылку, открываем поиск VK Видео прямо в плеере вместо пустого экрана.
+        if combined.isEmpty && preferredSource == .vk {
+            let vkQuery = queries.first ?? title
+            if let encoded = vkQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+               let fallbackURL = URL(string: "https://vkvideo.ru/?q=\(encoded)") {
+                return [
+                    ResolvedVideo(
+                        id: "vk_web_\(vkQuery.hashValue)",
+                        sourceName: "VK Видео (Поиск)",
+                        title: "\(title) — выберите видео в VK",
+                        durationSeconds: 0,
+                        embedURL: fallbackURL,
+                        directStreamURL: nil,
+                        score: 1
+                    )
+                ]
+            }
+        }
+
+        return Array(combined.prefix(8))
     }
 
-    private static func extractDirectStream(from embedURL: URL) async -> URL? {
-        var req = URLRequest(url: embedURL)
+    // MARK: - Персональный сайт для «Бесстыжих» и других сериалов
+
+    private static func resolveTitleSiteOverride(
+        title: String,
+        originalTitle: String,
+        season: Int,
+        episode: Int
+    ) async -> ResolvedVideo? {
+        let combinedTitle = normalize("\(title) \(originalTitle)")
+
+        // 1. Сначала проверяем поле «Сайт для Бесстыжих» из Настроек на iPhone
+        let userShamelessTemplate = PlayerSettings.shared.shamelessSiteTemplate
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !userShamelessTemplate.isEmpty,
+           (combinedTitle.contains("бесстыжие") || combinedTitle.contains("shameless")) {
+            return await buildOverrideVideo(
+                siteName: "Сайт Бесстыжие",
+                template: userShamelessTemplate,
+                title: title,
+                season: season,
+                episode: episode
+            )
+        }
+
+        // 2. Проверяем список в SourcesConfig.titleSiteOverrides
+        for rule in SourcesConfig.titleSiteOverrides {
+            let cleanTemplate = rule.urlTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanTemplate.isEmpty else { continue }
+            if rule.keywords.contains(where: { combinedTitle.contains(normalize($0)) }) {
+                return await buildOverrideVideo(
+                    siteName: rule.siteName,
+                    template: cleanTemplate,
+                    title: title,
+                    season: season,
+                    episode: episode
+                )
+            }
+        }
+
+        return nil
+    }
+
+    private static func buildOverrideVideo(
+        siteName: String,
+        template: String,
+        title: String,
+        season: Int,
+        episode: Int
+    ) async -> ResolvedVideo? {
+        let filled = template
+            .replacingOccurrences(of: "{season}", with: "\(season)")
+            .replacingOccurrences(of: "{episode}", with: "\(episode)")
+            .replacingOccurrences(of: "{s02}", with: String(format: "%02d", season))
+            .replacingOccurrences(of: "{e02}", with: String(format: "%02d", episode))
+
+        let withScheme = (filled.hasPrefix("http://") || filled.hasPrefix("https://"))
+            ? filled
+            : "https://\(filled)"
+
+        guard let targetURL = URL(string: withScheme) else { return nil }
+
+        let lower = withScheme.lowercased()
+        let direct: URL?
+        if lower.contains(".m3u8") || lower.contains(".mp4") {
+            direct = targetURL
+        } else {
+            direct = await extractDirectStream(from: targetURL)
+        }
+
+        return ResolvedVideo(
+            id: "override_\(siteName)_\(season)_\(episode)",
+            sourceName: siteName,
+            title: "\(title) — С\(season) Э\(episode)",
+            durationSeconds: 3200,
+            embedURL: targetURL,
+            directStreamURL: direct,
+            score: 500
+        )
+    }
+
+    // MARK: - Извлечение прямого потока (.m3u8 / .mp4)
+
+    private static func extractDirectStream(from pageURL: URL) async -> URL? {
+        var req = URLRequest(url: pageURL)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-        req.setValue("https://rutube.ru/", forHTTPHeaderField: "Referer")
         req.timeoutInterval = 6
 
         guard let (data, _) = try? await URLSession.shared.data(for: req),
@@ -262,9 +421,14 @@ enum AutoStreamResolver {
                     await searchRuTube(query: query)
                 }
             }
-            if (preferredSource == .auto || preferredSource == .vk), !vkToken.isEmpty {
+            if preferredSource == .auto || preferredSource == .vk {
                 group.addTask {
-                    await searchVK(query: query, minDuration: minDuration, token: vkToken)
+                    if !vkToken.isEmpty {
+                        let apiItems = await searchVKAPI(query: query, minDuration: minDuration, token: vkToken)
+                        if !apiItems.isEmpty { return apiItems }
+                    }
+                    // Если токена нет или он не сработал — ищем по публичной веб-выдаче VK Видео
+                    return await searchVKPublicWeb(query: query)
                 }
             }
             for await batch in group {
@@ -301,12 +465,12 @@ enum AutoStreamResolver {
 
             if junkKeywords.contains(where: { normTitle.contains($0) }) { continue }
             if isSeries && containsEpisodeRange(in: normTitle) { continue }
+            if isForeignShow && foreignRemakeMarkers.contains(where: { normTitle.contains($0) }) { continue }
 
-            if isForeignShow && foreignRemakeMarkers.contains(where: { normTitle.contains($0) }) {
-                continue
+            // Если длительность известна (> 0), проверяем диапазон
+            if item.durationSeconds > 0 {
+                guard durationRange.contains(item.durationSeconds) else { continue }
             }
-
-            guard durationRange.contains(item.durationSeconds) else { continue }
 
             let ruMatch = matchTitle(videoNormTitle: normTitle, expectedTitle: title)
             let origMatch = matchTitle(videoNormTitle: normTitle, expectedTitle: originalTitle)
@@ -524,7 +688,7 @@ enum AutoStreamResolver {
         }
     }
 
-    // MARK: - VK Video API
+    // MARK: - VK Video API + Публичный веб-поиск без токена
 
     private struct VKResponse: Decodable {
         let response: VKBody?
@@ -537,7 +701,7 @@ enum AutoStreamResolver {
         }
     }
 
-    private static func searchVK(query: String, minDuration: Int, token: String) async -> [ResolvedVideo] {
+    private static func searchVKAPI(query: String, minDuration: Int, token: String) async -> [ResolvedVideo] {
         var components = URLComponents(string: "https://api.vk.com/method/video.search")
         components?.queryItems = [
             URLQueryItem(name: "q", value: query),
@@ -564,6 +728,65 @@ enum AutoStreamResolver {
                     score: 0
                 )
             }
+        } catch {
+            return []
+        }
+    }
+
+    /// Публичный поиск по VK Видео без токена (извлекает video_ext.php из HTML выдачи)
+    private static func searchVKPublicWeb(query: String) async -> [ResolvedVideo] {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://vkvideo.ru/?q=\(encoded)") else {
+            return []
+        }
+
+        do {
+            var req = URLRequest(url: url)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+            req.setValue("ru-RU,ru;q=0.9", forHTTPHeaderField: "Accept-Language")
+            req.timeoutInterval = 10
+
+            let (data, _) = try await URLSession.shared.data(for: req)
+            let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1251) ?? ""
+            guard !html.isEmpty else { return [] }
+
+            let pattern = #"href="[^"]*?/video(-?\d+)_(\d+)[^"]*"[^>]*>([^<]{4,140})<"#
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+                return []
+            }
+
+            let range = NSRange(html.startIndex..<html.endIndex, in: html)
+            var found: [ResolvedVideo] = []
+            var seen = Set<String>()
+
+            for match in regex.matches(in: html, range: range).prefix(15) {
+                guard let r1 = Range(match.range(at: 1), in: html),
+                      let r2 = Range(match.range(at: 2), in: html),
+                      let r3 = Range(match.range(at: 3), in: html) else { continue }
+
+                let oid = String(html[r1])
+                let vid = String(html[r2])
+                let rawTitle = String(html[r3]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = "\(oid)_\(vid)"
+
+                guard !rawTitle.isEmpty, seen.insert(key).inserted,
+                      let embedURL = URL(string: "https://vk.com/video_ext.php?oid=\(oid)&id=\(vid)&hd=2&autoplay=1") else {
+                    continue
+                }
+
+                found.append(
+                    ResolvedVideo(
+                        id: "vk_\(key)",
+                        sourceName: "VK Видео",
+                        title: rawTitle,
+                        durationSeconds: 0,
+                        embedURL: embedURL,
+                        directStreamURL: nil,
+                        score: 0
+                    )
+                )
+            }
+            return found
         } catch {
             return []
         }

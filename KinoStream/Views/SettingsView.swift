@@ -7,7 +7,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                // MARK: - Источники (VK и RuTube)
+                // MARK: - Источники (VK, RuTube, Аниме и Бесстыжие)
                 Section {
                     Picker("Источник по умолчанию", selection: $settings.defaultSource) {
                         ForEach(MediaSourcePreference.allCases) { pref in
@@ -19,13 +19,22 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .foregroundStyle(.white)
+
+                    SecureField("Kodik Token (все озвучки аниме)", text: $settings.kodikApiToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(.white)
+
+                    TextField("Сайт для «Бесстыжих» ({season}, {episode})", text: $settings.shamelessSiteTemplate)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(.white)
                 } header: {
                     Text("Источники видео")
                 } footer: {
-                    Text("Для любого сериала площадку (VK или RuTube) можно переключить отдельно кнопкой 🚩 прямо в плеере.")
+                    Text("Аниме в озвучке AniLibria работает сразу в нативном плеере без токенов. Для «Бесстыжих» вставьте ссылку на сайт с {season} и {episode} — например: https://site.ru/season-{season}/episode-{episode}")
                 }
                 .listRowBackground(KPTheme.surface)
-
                 // MARK: - Заставки
                 Section {
                     Toggle("Показывать «Пропустить заставку»", isOn: $settings.skipIntroEnabled)

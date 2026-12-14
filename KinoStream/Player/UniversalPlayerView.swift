@@ -425,7 +425,8 @@ struct UniversalPlayerView: View {
             episode: currentEpisode,
             voiceover: currentVoiceoverName,
             preferredSource: activeSourcePreference,
-            blockedIds: blocked
+            blockedIds: blocked,
+            normalizedKey: request.media.normalizedKey
         )
 
         isResolving = false
