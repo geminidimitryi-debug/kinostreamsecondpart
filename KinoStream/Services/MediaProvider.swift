@@ -1136,5 +1136,67 @@ private enum TMDBClient {
                 pageURL: URL(string: "https://rutube.ru")!
             )
         }
+        
+    }
+}
+// MARK: - RuTube Movies (Гарантированный каталог и поиск фильмов без VPN)
+
+private enum RuTubeMovieCatalogClient {
+    struct Response: Decodable { let results: [Item]? }
+    struct Item: Decodable {
+        let id: String
+        let title: String
+        let description: String?
+        let duration: Int?
+        let thumbnail_url: String?
+        let embed_url: String?
+    }
+
+    private static let junk = [
+        "реакция", "обзор", "трейлер", "тизер", "нарезка", "моменты",
+        "прохождение", "геймплей", "майнкрафт", "роблокс", "гта", "манга", "серия", "сезон"
+    ]
+
+    static func searchMovies(query: String, limit: Int = 15) async throws -> [MediaSearchResult] {
+        var components = URLComponents(string: "https://rutube.ru/api/search/video/")
+        components?.queryItems = [
+            URLQueryItem(name: "query", value: query),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        guard let url = components?.url else { return [] }
+
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 10
+
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let decoded = try JSONDecoder().decode(Response.self, from: data)
+
+        return (decoded.results ?? []).compactMap { item in
+            let dur = item.duration ?? 0
+            guard dur >= 3600 && dur <= 14400 else { return nil }
+            let lower = item.title.lowercased()
+            if junk.contains(where: { lower.contains($0) }) { return nil }
+
+            let embedStr = item.embed_url ?? "https://rutube.ru/play/embed/\(item.id)"
+            guard let embedURL = URL(string: embedStr) else { return nil }
+            let thumb = item.thumbnail_url.flatMap { URL(string: $0) }
+
+            return MediaSearchResult(
+                id: "rtmovie_\(item.id)",
+                normalizedKey: "rtmovie_\(item.id)",
+                providerName: "Фильмы",
+                title: item.title,
+                originalTitle: item.title,
+                year: "\(dur / 60) мин",
+                rating: 7.5,
+                genre: "фильм",
+                description: (item.description?.isEmpty == false) ? item.description! : "Полнометражный фильм.",
+                isSeries: false,
+                posterURL: thumb,
+                backdropURL: thumb,
+                pageURL: embedURL
+            )
+        }.prefix(limit).map { $0 }
     }
 }
