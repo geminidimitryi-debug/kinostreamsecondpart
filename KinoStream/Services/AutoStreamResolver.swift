@@ -27,7 +27,9 @@ enum AutoStreamResolver {
         "мнение", "критика", "смотрю", "смотрим", "впервые смотрю",
         "эдит", "edit", "amv", "клип", "опенинг", "opening", "эндинг", "ending",
         "спойлер", "интервью", "подкаст", "теории", "пасхалки", "объяснение концовки",
-        "стрим", "stream", "прохождение",
+        "стрим", "stream", "прохождение", "геймплей", "gameplay", "летсплей", "letsplay",
+        "майнкрафт", "minecraft", "роблокс", "roblox", "гта", "gta", "rp", "рп",
+        "озвучка манги", "манга", "manga", "комикс", "аудиокнига", "фанфик", "пародия",
         "все серии", "весь сезон", "полностью сезон", "подряд", "марафон", "сборник"
     ]
 
@@ -310,50 +312,102 @@ enum AutoStreamResolver {
         guard let targetURL = URL(string: withScheme) else { return nil }
 
         let lower = withScheme.lowercased()
-        let direct: URL?
         if lower.contains(".m3u8") || lower.contains(".mp4") {
-            direct = targetURL
-        } else {
-            direct = await extractDirectStream(from: targetURL)
+            return ResolvedVideo(
+                id: "override_\(siteName)_\(season)_\(episode)",
+                sourceName: siteName,
+                title: "\(title) — С\(season) Э\(episode)",
+                durationSeconds: 3200,
+                embedURL: targetURL,
+                directStreamURL: targetURL,
+                score: 500
+            )
         }
+
+        // Ищем прямой поток (.m3u8/.mp4) на странице и внутри её iframe-плеера
+        let extracted = await extractDirectOrEmbed(from: targetURL)
 
         return ResolvedVideo(
             id: "override_\(siteName)_\(season)_\(episode)",
             sourceName: siteName,
             title: "\(title) — С\(season) Э\(episode)",
             durationSeconds: 3200,
-            embedURL: targetURL,
-            directStreamURL: direct,
+            embedURL: extracted.embedURL ?? targetURL,
+            directStreamURL: extracted.directURL,
             score: 500
         )
     }
 
-    // MARK: - Извлечение прямого потока (.m3u8 / .mp4)
+    // MARK: - Извлечение прямого потока (.m3u8 / .mp4) или чистого iframe плеера
 
     private static func extractDirectStream(from pageURL: URL) async -> URL? {
+        let result = await extractDirectOrEmbed(from: pageURL)
+        return result.directURL
+    }
+
+    private static func extractDirectOrEmbed(from pageURL: URL, referer: URL? = nil, depth: Int = 0) async -> (directURL: URL?, embedURL: URL?) {
         var req = URLRequest(url: pageURL)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 6
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        if let referer {
+            req.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
+        }
+        req.timeoutInterval = 7
 
         guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let text = String(data: data, encoding: .utf8) else {
-            return nil
+              let rawText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1251) else {
+            return (nil, nil)
         }
 
-        let unescaped = text.replacingOccurrences(of: "\\/", with: "/")
-        let pattern = #"https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
+        let unescaped = rawText.replacingOccurrences(of: "\\/", with: "/")
 
-        let range = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
-        for match in regex.matches(in: unescaped, range: range) {
-            if let r = Range(match.range, in: unescaped),
-               let url = URL(string: String(unescaped[r])) {
-                return url
+        // 1. Ищем прямой .m3u8 или .mp4 поток
+        let streamPattern = #"https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?"#
+        if let regex = try? NSRegularExpression(pattern: streamPattern, options: [.caseInsensitive]) {
+            let range = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
+            for match in regex.matches(in: unescaped, range: range) {
+                if let r = Range(match.range, in: unescaped),
+                   let url = URL(string: String(unescaped[r])) {
+                    return (url, nil)
+                }
             }
         }
-        return nil
+
+        // 2. Если на основной странице потока нет — ищем iframe с видеоплеером и заглядываем в него
+        guard depth == 0 else { return (nil, nil) }
+
+        let iframePattern = #"<iframe[^>]+src=["']([^"']+)["']"#
+        if let regex = try? NSRegularExpression(pattern: iframePattern, options: [.caseInsensitive]) {
+            let range = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
+            for match in regex.matches(in: unescaped, range: range) {
+                guard let r = Range(match.range(at: 1), in: unescaped) else { continue }
+                let rawSrc = String(unescaped[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowerSrc = rawSrc.lowercased()
+
+                // Пропускаем рекламные и служебные фреймы
+                if lowerSrc.contains("google") || lowerSrc.contains("yandex") || lowerSrc.contains("doubleclick") || lowerSrc.contains("vk.com/widget") {
+                    continue
+                }
+
+                let resolvedIframe: URL?
+                if rawSrc.hasPrefix("//") {
+                    resolvedIframe = URL(string: "https:\(rawSrc)")
+                } else if rawSrc.hasPrefix("http") {
+                    resolvedIframe = URL(string: rawSrc)
+                } else {
+                    resolvedIframe = URL(string: rawSrc, relativeTo: pageURL)?.absoluteURL
+                }
+
+                guard let iframeURL = resolvedIframe else { continue }
+
+                let nested = await extractDirectOrEmbed(from: iframeURL, referer: pageURL, depth: 1)
+                if let direct = nested.directURL {
+                    return (direct, iframeURL)
+                }
+                return (nil, iframeURL)
+            }
+        }
+
+        return (nil, nil)
     }
 
     private static func buildQueries(

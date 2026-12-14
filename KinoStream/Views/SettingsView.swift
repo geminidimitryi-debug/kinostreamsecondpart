@@ -109,8 +109,13 @@ struct SettingsView: View {
                 }
                 .listRowBackground(KPTheme.surface)
 
-                // MARK: - Каталог TMDB
+                // MARK: - Каталог без VPN (Кинопоиск и TMDB)
                 Section {
+                    SecureField("API-ключ Kinopoisk Unofficial (без VPN)", text: $settings.kinopoiskApiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(.white)
+
                     TextField("API-ключ TMDB v3 (необязательно)", text: $settings.tmdbApiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -131,27 +136,8 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Русский каталог (TMDB)")
+                    Text("Каталог фильмов и сериалов")
+                } footer: {
+                    Text("Бесплатный ключ с kinopoiskapiunofficial.tech открывает все русские и зарубежные фильмы, сериалы и чёткие обложки без VPN.")
                 }
                 .listRowBackground(KPTheme.surface)
-            }
-            .scrollContentBackground(.hidden)
-            .background(KPTheme.background)
-            .navigationTitle("Настройки")
-            .navigationBarTitleDisplayMode(.large)
-        }
-    }
-
-    private func presetButton(_ title: String, value: Int, current: Int, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(value == current ? .white : KPTheme.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(value == current ? KPTheme.accentOrange : KPTheme.surfaceElevated)
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}

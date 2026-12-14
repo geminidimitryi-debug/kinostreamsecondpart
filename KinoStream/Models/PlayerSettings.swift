@@ -13,6 +13,7 @@ final class PlayerSettings {
         static let autoPlayNextEpisode = "kp_autoPlayNextEpisode"
         static let outroDurationSeconds = "kp_outroDurationSeconds"
         static let tmdbApiKey = "kp_tmdbApiKey"
+        static let kinopoiskApiKey = "kp_kinopoiskApiKey"
         static let vkAccessToken = "kp_vkAccessToken"
         static let kodikApiToken = "kp_kodikApiToken"
         static let shamelessSiteTemplate = "kp_shamelessSiteTemplate"
@@ -41,6 +42,9 @@ final class PlayerSettings {
     }
     var tmdbApiKey: String {
         didSet { UserDefaults.standard.set(tmdbApiKey, forKey: Keys.tmdbApiKey) }
+    }
+    var kinopoiskApiKey: String {
+        didSet { UserDefaults.standard.set(kinopoiskApiKey, forKey: Keys.kinopoiskApiKey) }
     }
     var vkAccessToken: String {
         didSet { UserDefaults.standard.set(vkAccessToken, forKey: Keys.vkAccessToken) }
@@ -71,6 +75,10 @@ final class PlayerSettings {
         return local.isEmpty ? SourcesConfig.tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines) : local
     }
 
+    var effectiveKinopoiskKey: String {
+        kinopoiskApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var effectiveVKToken: String {
         let local = vkAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
         return local.isEmpty ? SourcesConfig.vkAccessToken.trimmingCharacters(in: .whitespacesAndNewlines) : local
@@ -92,6 +100,7 @@ final class PlayerSettings {
         let savedOutro = defaults.integer(forKey: Keys.outroDurationSeconds)
         self.outroDurationSeconds = savedOutro > 0 ? savedOutro : 90
         self.tmdbApiKey = defaults.string(forKey: Keys.tmdbApiKey) ?? ""
+        self.kinopoiskApiKey = defaults.string(forKey: Keys.kinopoiskApiKey) ?? ""
         self.vkAccessToken = defaults.string(forKey: Keys.vkAccessToken) ?? ""
         self.kodikApiToken = defaults.string(forKey: Keys.kodikApiToken) ?? ""
         self.shamelessSiteTemplate = defaults.string(forKey: Keys.shamelessSiteTemplate) ?? ""

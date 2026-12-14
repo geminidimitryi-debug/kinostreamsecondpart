@@ -24,25 +24,55 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         userContentController.add(weakHandler, name: "videoProgress")
         userContentController.add(weakHandler, name: "directStream")
 
-        let scriptSource = """
+        // 1. Перехват .m3u8 / .mp4 на уровне fetch и XMLHttpRequest до загрузки плеера (работает и для blob:)
+        let networkSnifferScript = """
+        (function() {
+            if (window.__kpSnifferInstalled) return;
+            window.__kpSnifferInstalled = true;
+            let sent = false;
+
+            function reportIfStream(rawUrl) {
+                if (sent || !rawUrl || typeof rawUrl !== 'string') return;
+                const lower = rawUrl.toLowerCase();
+                if ((lower.includes('.m3u8') || lower.includes('.mp4')) && !lower.startsWith('blob:')) {
+                    try {
+                        const abs = new URL(rawUrl, window.location.href).href;
+                        sent = true;
+                        window.webkit.messageHandlers.directStream.postMessage(abs);
+                    } catch (e) {}
+                }
+            }
+
+            const origFetch = window.fetch;
+            if (origFetch) {
+                window.fetch = function(input, init) {
+                    const url = (typeof input === 'string') ? input : (input && input.url);
+                    reportIfStream(url);
+                    return origFetch.apply(this, arguments);
+                };
+            }
+
+            const origOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function(method, url) {
+                reportIfStream(url);
+                return origOpen.apply(this, arguments);
+            };
+        })();
+        """
+
+        let startScript = WKUserScript(source: networkSnifferScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        userContentController.addUserScript(startScript)
+
+        // 2. Автозапуск, очистка лишних элементов и отслеживание прогресса
+        let domScriptSource = """
         (function() {
             const style = document.createElement('style');
             style.textContent = `
                 a[href*="rutube.ru"],
-                [class*="logo"],
-                [class*="Logo"],
-                [class*="topBar"],
-                [class*="top-bar"],
-                [class*="header"],
-                [class*="Header"],
-                [class*="watermark"],
-                [class*="Watermark"],
-                [class*="share"],
-                [class*="Share"],
-                [class*="watchLater"],
-                [class*="watch-later"],
-                [class*="title"],
-                [class*="Title"] {
+                [class*="logo"], [class*="Logo"],
+                [class*="topBar"], [class*="top-bar"],
+                [class*="watermark"], [class*="Watermark"],
+                [class*="share"], [class*="Share"] {
                     display: none !important;
                     opacity: 0 !important;
                     pointer-events: none !important;
@@ -68,7 +98,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
 
                 if (!autoPlayed) {
                     const playBtn = document.querySelector(
-                        'button[aria-label*="Воспроизвести"], button[aria-label*="Play"], [class*="playButton"], [class*="play-button"]'
+                        'button[aria-label*="Воспроизвести"], button[aria-label*="Play"], [class*="playButton"], [class*="play-button"], .vjs-big-play-button'
                     );
                     if (playBtn) {
                         playBtn.click();
@@ -128,8 +158,8 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         })();
         """
 
-        let userScript = WKUserScript(source: scriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
-        userContentController.addUserScript(userScript)
+        let endScript = WKUserScript(source: domScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        userContentController.addUserScript(endScript)
         config.userContentController = userContentController
 
         let webView = WKWebView(frame: .zero, configuration: config)
