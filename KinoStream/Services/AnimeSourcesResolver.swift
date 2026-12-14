@@ -2,7 +2,7 @@ import Foundation
 
 enum AnimeSourcesResolver {
 
-    /// Ищет аниме в AniLibria / AniLiberty API v1 (работает без токена, отдаёт прямой .m3u8 для CustomApplePlayerView)
+    /// Ищет аниме в AniLibria / AniLiberty API v1 со строгой проверкой названия и сезона
     static func resolveAniLibria(
         title: String,
         originalTitle: String,
@@ -14,14 +14,20 @@ enum AnimeSourcesResolver {
             .filter { !$0.isEmpty }
 
         for query in queries {
-            if let found = await searchAniLibria(query: query, season: season, episode: episode) {
+            if let found = await searchAniLibria(
+                query: query,
+                expectedTitle: title,
+                expectedOriginal: originalTitle,
+                season: season,
+                episode: episode
+            ) {
                 return found
             }
         }
         return nil
     }
 
-    /// Ищет все озвучки (AniDub, Студийная Банда, Dream Cast, AniLibria и др.) через Kodik API (если указан токен)
+    /// Ищет все озвучки через Kodik API (если указан токен)
     static func resolveKodik(
         shikimoriId: String?,
         title: String,
@@ -61,13 +67,15 @@ enum AnimeSourcesResolver {
                 let studio = item.translation?.title ?? "Kodik"
                 var linkStr = item.link
 
-                // Если есть конкретная ссылка на нужный сезон и серию
                 if let seasonDict = item.seasons?["\(season)"]?.episodes,
                    let epLink = seasonDict["\(episode)"] {
                     linkStr = epLink
-                } else if let firstSeason = item.seasons?.values.first?.episodes,
+                } else if season == 1,
+                          let firstSeason = item.seasons?.values.first?.episodes,
                           let epLink = firstSeason["\(episode)"] {
                     linkStr = epLink
+                } else if season > 1 {
+                    continue
                 }
 
                 if linkStr.hasPrefix("//") {
@@ -103,7 +111,11 @@ enum AnimeSourcesResolver {
 
     private struct AniLibriaReleaseSummary: Decodable {
         let id: Int
+        let year: Int?
+        let type: TypeInfo?
         let name: NameInfo?
+
+        struct TypeInfo: Decodable { let value: String? }
         struct NameInfo: Decodable {
             let main: String?
             let english: String?
@@ -127,7 +139,13 @@ enum AnimeSourcesResolver {
         let hls_480: String?
     }
 
-    private static func searchAniLibria(query: String, season: Int, episode: Int) async -> ResolvedVideo? {
+    private static func searchAniLibria(
+        query: String,
+        expectedTitle: String,
+        expectedOriginal: String,
+        season: Int,
+        episode: Int
+    ) async -> ResolvedVideo? {
         var components = URLComponents(string: "https://anilibria.top/api/v1/app/search/releases")
         components?.queryItems = [URLQueryItem(name: "query", value: query)]
         guard let searchURL = components?.url else { return nil }
@@ -139,21 +157,56 @@ enum AnimeSourcesResolver {
             let releases = try JSONDecoder().decode([AniLibriaReleaseSummary].self, from: data)
             guard !releases.isEmpty else { return nil }
 
-            // Если ищем 2+ сезон, приоритезируем релиз с номером сезона в названии
-            let chosen: AniLibriaReleaseSummary
-            if season > 1,
-               let seasonMatch = releases.first(where: {
-                   let full = (($0.name?.main ?? "") + " " + ($0.name?.english ?? "")).lowercased()
-                   return full.contains("\(season)")
-               }) {
-                chosen = seasonMatch
-            } else {
-                chosen = releases[0]
+            // 1. Оставляем ТОЛЬКО релизы, название которых действительно совпадает с искомым аниме
+            let matchingReleases = releases.filter { rel in
+                let ru = rel.name?.main ?? ""
+                let en = rel.name?.english ?? ""
+                return titlesMatch(candidate: ru, expected: expectedTitle)
+                    || titlesMatch(candidate: en, expected: expectedOriginal)
+                    || titlesMatch(candidate: ru, expected: expectedOriginal)
+                    || titlesMatch(candidate: en, expected: expectedTitle)
             }
 
-            guard let detailURL = URL(string: "https://anilibria.top/api/v1/anime/releases/\(chosen.id)") else {
+            guard !matchingReleases.isEmpty else { return nil }
+
+            // 2. Выбираем нужный сезон (НИКОГДА не подсовываем 1-й сезон вместо 3-го или 4-го)
+            let tvReleases = matchingReleases
+                .filter { ($0.type?.value ?? "TV").uppercased() != "MOVIE" }
+                .sorted { ($0.year ?? 9999) < ($1.year ?? 9999) }
+
+            let pool = tvReleases.isEmpty ? matchingReleases : tvReleases
+
+            let chosen: AniLibriaReleaseSummary?
+            if season == 1 {
+                chosen = pool.first { rel in
+                    let full = normalize("\(rel.name?.main ?? "") \(rel.name?.english ?? "")")
+                    return !full.contains("2 сезон") && !full.contains("3 сезон") && !full.contains("4 сезон")
+                        && !full.contains("season 2") && !full.contains("season 3") && !full.contains("season 4")
+                } ?? pool.first
+            } else {
+                // Сначала ищем явное упоминание номера сезона ("2 сезон", "season 3", "часть 2")
+                if let explicit = pool.first(where: { rel in
+                    let full = normalize("\(rel.name?.main ?? "") \(rel.name?.english ?? "")")
+                    return full.contains("\(season) сезон")
+                        || full.contains("сезон \(season)")
+                        || full.contains("season \(season)")
+                        || full.contains(" \(season)")
+                }) {
+                    chosen = explicit
+                } else if pool.count >= season {
+                    // Если у сезонов разные подзаголовки (как «Токийский гуль: Перерождение»), берём по хронологии выхода
+                    chosen = pool[season - 1]
+                } else {
+                    // Нужного сезона нет на AniLibria — возвращаем nil вместо 1-го сезона
+                    chosen = nil
+                }
+            }
+
+            guard let targetRelease = chosen,
+                  let detailURL = URL(string: "https://anilibria.top/api/v1/anime/releases/\(targetRelease.id)") else {
                 return nil
             }
+
             var detailReq = URLRequest(url: detailURL)
             detailReq.timeoutInterval = 10
             let (detailData, _) = try await URLSession.shared.data(for: detailReq)
@@ -165,7 +218,7 @@ enum AnimeSourcesResolver {
                 if let ord = $0.ordinal, Int(ord) == episode { return true }
                 if let sort = $0.sort_order, sort == episode { return true }
                 return false
-            }) ?? (episodes.indices.contains(episode - 1) ? episodes[episode - 1] : nil)
+            })
 
             guard let ep = targetEp else { return nil }
             let rawStream = ep.hls_1080 ?? ep.hls_720 ?? ep.hls_480
@@ -189,6 +242,41 @@ enum AnimeSourcesResolver {
         } catch {
             return nil
         }
+    }
+
+    private static func normalize(_ text: String) -> String {
+        text.lowercased().replacingOccurrences(of: "ё", with: "е")
+    }
+
+    private static func tokens(from text: String) -> [String] {
+        let stop: Set<String> = ["в", "на", "и", "с", "о", "по", "the", "a", "an", "of", "no", "tv", "сезон", "season"]
+        let all = normalize(text)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 2 && !stop.contains($0) }
+        return all
+    }
+
+    private static func titlesMatch(candidate: String, expected: String) -> Bool {
+        let candTokens = tokens(from: candidate)
+        let expTokens = tokens(from: expected)
+        guard !candTokens.isEmpty, !expTokens.isEmpty else { return false }
+
+        var matched = 0
+        for word in expTokens {
+            let found = candTokens.contains { tok in
+                if tok == word { return true }
+                if word.count >= 5 && tok.count >= 5 {
+                    let stem = String(word.prefix(word.count - 2))
+                    if tok.hasPrefix(stem) && abs(tok.count - word.count) <= 2 { return true }
+                }
+                return false
+            }
+            if found { matched += 1 }
+        }
+
+        // Для названий из 1–3 слов («Человек-бензопила», «Токийский гуль») обязаны совпасть ВСЕ слова
+        let required = expTokens.count <= 3 ? expTokens.count : Int(ceil(Double(expTokens.count) * 0.8))
+        return matched >= required
     }
 
     // MARK: - Kodik Models

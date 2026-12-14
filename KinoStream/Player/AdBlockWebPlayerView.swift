@@ -24,43 +24,67 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         userContentController.add(weakHandler, name: "videoProgress")
         userContentController.add(weakHandler, name: "directStream")
 
-        // 1. Изоляция плеера на родительской странице сайта (скрывает весь сайт, оставляет только видео/iframe на весь экран)
+        // 1. Поиск и разворот плеера на весь экран (включая ленивые iframe ниже постера)
         let isolatePlayerScript = """
         (function() {
             if (window.top !== window.self) return;
 
             let isolated = false;
             const host = (window.location.hostname || '').toLowerCase();
-            // Для чистых embed-ссылок RuTube/VK изоляция не нужна — они уже на весь экран
             if (host.includes('rutube.ru') && window.location.pathname.includes('/play/embed/')) return;
             if (host.includes('vk.com') && window.location.pathname.includes('video_ext.php')) return;
 
             function isAdFrame(el) {
-                const src = (el.getAttribute('src') || '').toLowerCase();
+                const src = ((el.getAttribute('src') || '') + ' ' + (el.getAttribute('data-src') || '')).toLowerCase();
                 const id = (el.id || '').toLowerCase();
                 const cls = (el.className || '').toString().toLowerCase();
-                const bad = ['google', 'yandex', 'doubleclick', 'ads', 'banner', 'widget', 'comment', 'chat', 'vk.com/widget', 'telegram'];
+                const bad = ['google', 'yandex', 'doubleclick', 'ads', 'banner', 'widget', 'comment', 'chat', 'vk.com/widget', 'telegram', 'disqus', 'metrica'];
                 return bad.some(k => src.includes(k) || id.includes(k) || cls.includes(k));
             }
 
-            function findMainPlayer() {
-                // Сначала ищем самый крупный не-рекламный iframe (обычно это видеоплеер)
-                const iframes = Array.from(document.querySelectorAll('iframe')).filter(f => !isAdFrame(f));
-                let bestFrame = null;
-                let bestArea = 0;
-                for (const f of iframes) {
-                    const rect = f.getBoundingClientRect();
-                    const area = rect.width * rect.height;
-                    if (rect.width >= 200 && rect.height >= 120 && area > bestArea) {
-                        bestArea = area;
-                        bestFrame = f;
+            function wakeLazyFrames() {
+                document.querySelectorAll('iframe[data-src], iframe[data-lazy-src]').forEach(f => {
+                    if (isAdFrame(f)) return;
+                    const lazy = f.getAttribute('data-src') || f.getAttribute('data-lazy-src');
+                    if (lazy && (!f.getAttribute('src') || f.getAttribute('src') === 'about:blank')) {
+                        f.setAttribute('src', lazy);
                     }
-                }
-                if (bestFrame) return bestFrame;
+                });
+            }
 
-                // Если iframe нет — ищем сам тег <video> или его контейнер (VideoJS / PlayerJS)
-                const playerBox = document.querySelector('#player, .player, .video-js, [id*="player"], [class*="player-container"]');
-                if (playerBox && playerBox.querySelector('video')) return playerBox;
+            function findMainPlayer() {
+                wakeLazyFrames();
+
+                // 1. Ищем iframe плеера по всему документу (даже если он ниже по странице)
+                const iframes = Array.from(document.querySelectorAll('iframe')).filter(f => {
+                    if (isAdFrame(f)) return false;
+                    const src = (f.getAttribute('src') || '').toLowerCase();
+                    return src.startsWith('http') || src.startsWith('//');
+                });
+
+                if (iframes.length > 0) {
+                    let best = iframes[0];
+                    let bestScore = -1;
+                    for (const f of iframes) {
+                        const rect = f.getBoundingClientRect();
+                        const src = (f.getAttribute('src') || '').toLowerCase();
+                        let s = rect.width * rect.height;
+                        if (src.includes('player') || src.includes('embed') || src.includes('video') || src.includes('cdn') || src.includes('kodik') || src.includes('alloha') || src.includes('bazon')) {
+                            s += 500000;
+                        }
+                        if (s > bestScore) {
+                            bestScore = s;
+                            best = f;
+                        }
+                    }
+                    return best;
+                }
+
+                // 2. Ищем контейнер JS-плеера (PlayerJS, VideoJS и т.п.)
+                const playerBox = document.querySelector('#player, #oframeplayer, .player-box, .video-player, .video-js, [id*="player"] video');
+                if (playerBox) {
+                    return playerBox.tagName === 'VIDEO' ? (playerBox.parentElement || playerBox) : playerBox;
+                }
 
                 const video = document.querySelector('video');
                 if (video) return video;
@@ -74,8 +98,8 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 if (!target) return;
 
                 isolated = true;
+                target.scrollIntoView({ behavior: 'instant', block: 'center' });
 
-                // Помечаем целевой элемент и всех его родителей, чтобы скрыть всё остальное на сайте
                 let curr = target;
                 while (curr && curr !== document.documentElement) {
                     curr.setAttribute('data-kp-keep', '1');
@@ -115,14 +139,14 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 target.setAttribute('data-kp-player', '1');
             }
 
-            setInterval(isolateNow, 500);
+            setInterval(isolateNow, 600);
         })();
         """
 
         let mainFrameScript = WKUserScript(source: isolatePlayerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         userContentController.addUserScript(mainFrameScript)
 
-        // 2. Автозапуск, очистка лишних кнопок и отслеживание таймкода (работает и внутри iframe)
+        // 2. Автозапуск и сохранение прогресса
         let domScriptSource = """
         (function() {
             const style = document.createElement('style');
@@ -218,7 +242,8 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         webView.backgroundColor = .black
         webView.isOpaque = false
         webView.scrollView.backgroundColor = .black
-        webView.scrollView.isScrollEnabled = false
+        // Скролл оставляем включённым, чтобы прогружались ленивые плееры ниже по странице
+        webView.scrollView.isScrollEnabled = true
 
         let adBlockJSON = """
         [

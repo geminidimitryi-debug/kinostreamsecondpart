@@ -90,31 +90,28 @@ final class SearchAggregator {
         loadingCategories.remove(category)
     }
 
-    // MARK: - Подборки фильмов
+    // MARK: - Подборки фильмов (Kinopoisk -> TMDB -> RuTube Movies -> iTunes -> Встроенный каталог)
 
     private func loadMovieShelves() async -> [MediaShelf] {
-        // 1. Kinopoisk Unofficial API (работает без VPN, 100% на русском)
+        // 1. Kinopoisk Unofficial API (если введён ключ)
         if !kpKey.isEmpty {
-            // 3. Гарантированный каталог фильмов без VPN (RuTube Movies, от 60 мин)
-        let specs: [(id: String, title: String, query: String)] = [
-            ("m_pop", "Популярные фильмы", "фильм полностью hd"),
-            ("m_action", "Боевики", "боевик фильм полностью"),
-            ("m_scifi", "Фантастика", "фантастика фильм полностью"),
-            ("m_comedy", "Комедии", "комедия фильм полностью"),
-            ("m_thriller", "Триллеры и драмы", "триллер фильм полностью")
-        ]
-
-        var shelves: [MediaShelf] = []
-        for spec in specs {
-            let items = (try? await RuTubeMovieCatalogClient.searchMovies(query: spec.query, limit: 12)) ?? []
-            if !items.isEmpty {
-                shelves.append(MediaShelf(id: spec.id, title: spec.title, items: items))
+            let specs: [(id: String, title: String, type: String)] = [
+                ("kp_m_pop", "Популярные фильмы", "TOP_POPULAR_MOVIES"),
+                ("kp_m_top", "Топ 250 фильмов", "TOP_250_MOVIES"),
+                ("kp_m_fam", "Семейные", "FAMILY"),
+                ("kp_m_com", "Комиксы и блокбастеры", "COMICS_THEME")
+            ]
+            var kpShelves: [MediaShelf] = []
+            for spec in specs {
+                let items = (try? await KinopoiskClient.fetchCollection(type: spec.type, apiKey: kpKey)) ?? []
+                if !items.isEmpty {
+                    kpShelves.append(MediaShelf(id: spec.id, title: spec.title, items: items))
+                }
             }
-        }
-        return shelves
+            if !kpShelves.isEmpty { return kpShelves }
         }
 
-        // 2. TMDB (если указан ключ)
+        // 2. TMDB (если введён ключ и есть доступ)
         if !tmdbKey.isEmpty {
             let specs: [(id: String, title: String, genreId: Int?)] = [
                 ("m_pop", "Популярные фильмы", nil),
@@ -127,30 +124,39 @@ final class SearchAggregator {
             if !tmdbShelves.isEmpty { return tmdbShelves }
         }
 
-        // 3. Запасной каталог iTunes (без ключей, стабильные запросы)
-        let specs: [(id: String, title: String, query: String)] = [
-            ("m_pop", "Популярные фильмы", "marvel"),
-            ("m_scifi", "Фантастика", "dune"),
-            ("m_action", "Боевики", "john wick"),
-            ("m_comedy", "Комедии", "deadpool"),
-            ("m_drama", "Драмы и триллеры", "interstellar")
+        // 3. Безопасный каталог полнометражных фильмов с RuTube (без VPN и без ключей)
+        let rtSpecs: [(id: String, title: String, query: String)] = [
+            ("m_pop", "Популярные фильмы", "фильм полностью"),
+            ("m_action", "Боевики", "боевик фильм"),
+            ("m_scifi", "Фантастика", "фантастика фильм"),
+            ("m_comedy", "Комедии", "комедия фильм"),
+            ("m_thriller", "Триллеры и драмы", "триллер фильм")
         ]
 
-        var shelves: [MediaShelf] = []
-        for spec in specs {
-            let items = (try? await ITunesCatalogClient.search(query: spec.query, limit: 15)) ?? []
-            if !items.isEmpty {
-                shelves.append(MediaShelf(id: spec.id, title: spec.title, items: items))
+        var rtShelves: [MediaShelf] = []
+        await withTaskGroup(of: (Int, MediaShelf?).self) { group in
+            for (idx, spec) in rtSpecs.enumerated() {
+                group.addTask {
+                    let items = await RuTubeMovieCatalogClient.searchMovies(query: spec.query, limit: 14)
+                    guard !items.isEmpty else { return (idx, nil) }
+                    return (idx, MediaShelf(id: spec.id, title: spec.title, items: items))
+                }
             }
-            try? await Task.sleep(for: .milliseconds(120))
+            var ordered: [(Int, MediaShelf)] = []
+            for await (idx, shelf) in group {
+                if let shelf { ordered.append((idx, shelf)) }
+            }
+            rtShelves = ordered.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        return shelves
+        if !rtShelves.isEmpty { return rtShelves }
+
+        // 4. Гарантированный резервный каталог (вкладка «Фильмы» никогда не будет пустой)
+        return BuiltInMoviesCatalog.shelves()
     }
 
     // MARK: - Подборки сериалов
 
     private func loadSeriesShelves() async -> [MediaShelf] {
-        // 1. Kinopoisk Unofficial API (работает без VPN, все обложки грузятся)
         if !kpKey.isEmpty {
             let specs: [(id: String, title: String, type: String)] = [
                 ("kp_s_pop", "Популярные сериалы", "POPULAR_SERIES"),
@@ -166,7 +172,6 @@ final class SearchAggregator {
             if !kpShelves.isEmpty { return kpShelves }
         }
 
-        // 2. TMDB
         if !tmdbKey.isEmpty {
             let specs: [(id: String, title: String, genreId: Int?)] = [
                 ("s_pop", "Популярные сериалы", nil),
@@ -179,7 +184,6 @@ final class SearchAggregator {
             if !tmdbShelves.isEmpty { return tmdbShelves }
         }
 
-        // 3. TVMaze
         let allShows = (try? await TVMazeClient.fetchTopCatalog()) ?? []
         guard !allShows.isEmpty else { return [] }
 
@@ -205,7 +209,7 @@ final class SearchAggregator {
         return shelves
     }
 
-    // MARK: - Подборки аниме (AniLibria API v1 — работает без VPN, чёткие обложки + прямой HLS)
+    // MARK: - Подборки аниме (AniLibria API v1 — без VPN)
 
     private func loadAnimeShelves() async -> ([MediaShelf], [String: Int]) {
         let (allReleases, counts) = (try? await AniLibriaCatalogClient.fetchLatestAndPopular()) ?? ([], [:])
@@ -255,7 +259,7 @@ final class SearchAggregator {
         return ordered.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
-    // MARK: - Единый поиск (Аниме + Фильмы + Сериалы)
+    // MARK: - Единый поиск (Фильмы + Сериалы + Аниме)
 
     @MainActor
     func searchAll(query: String) async {
@@ -272,16 +276,25 @@ final class SearchAggregator {
             .filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
             .map { $0.toMediaSearchResult() }
 
+        // Локальный поиск по встроенным фильмам
+        found.append(contentsOf: BuiltInMoviesCatalog.search(query: trimmed))
+
         let currentKPKey = kpKey
         let currentTMDBKey = tmdbKey
 
         await withTaskGroup(of: ([MediaSearchResult], [String: Int]).self) { group in
-            // 1. Аниме через AniLibria (без VPN)
+            // 1. Фильмы на RuTube (работает всегда без VPN)
+            group.addTask {
+                let items = await RuTubeMovieCatalogClient.searchMovies(query: "\(trimmed) фильм", limit: 15)
+                return (items, [:])
+            }
+
+            // 2. Аниме через AniLibria (без VPN)
             group.addTask {
                 (try? await AniLibriaCatalogClient.search(query: trimmed)) ?? ([], [:])
             }
 
-            // 2. Фильмы и сериалы через Kinopoisk Unofficial API (если есть ключ — работает без VPN)
+            // 3. Фильмы и сериалы через Kinopoisk (если есть ключ)
             if !currentKPKey.isEmpty {
                 group.addTask {
                     let items = (try? await KinopoiskClient.search(query: trimmed, apiKey: currentKPKey)) ?? []
@@ -289,7 +302,7 @@ final class SearchAggregator {
                 }
             }
 
-            // 3. TMDB (если есть ключ)
+            // 4. TMDB (если есть ключ)
             if !currentTMDBKey.isEmpty {
                 group.addTask {
                     let items = (try? await TMDBClient.search(query: trimmed, apiKey: currentTMDBKey)) ?? []
@@ -297,12 +310,8 @@ final class SearchAggregator {
                 }
             }
 
-            // 4. Запасной поиск фильмов (iTunes) и сериалов (TVMaze)
-            if currentKPKey.isEmpty && currentTMDBKey.isEmpty {
-                group.addTask {
-                    let items = (try? await ITunesCatalogClient.search(query: trimmed, limit: 20)) ?? []
-                    return (items, [:])
-                }
+            // 5. Сериалы через TVMaze (если нет Кинопоиска)
+            if currentKPKey.isEmpty {
                 group.addTask {
                     let items = (try? await TVMazeClient.searchRussianFriendly(query: trimmed)) ?? []
                     return (items, [:])
@@ -398,7 +407,6 @@ final class SearchAggregator {
             )]
         }
 
-        // 1. Точные серии и прямые HLS-ссылки с AniLibria
         if item.normalizedKey.hasPrefix("anilibria_"),
            let releaseId = Int(item.normalizedKey.replacingOccurrences(of: "anilibria_", with: "")) {
             let eps = (try? await AniLibriaCatalogClient.fetchEpisodes(releaseId: releaseId)) ?? []
@@ -416,7 +424,6 @@ final class SearchAggregator {
             }
         }
 
-        // 2. TMDB
         if item.normalizedKey.hasPrefix("tmdb_tv_"), !tmdbKey.isEmpty,
            let tvId = Int(item.normalizedKey.replacingOccurrences(of: "tmdb_tv_", with: "")) {
             let detailed = (try? await TMDBClient.fetchSeasonsWithRussianEpisodes(tvId: tvId, apiKey: tmdbKey)) ?? []
@@ -432,7 +439,6 @@ final class SearchAggregator {
             }
         }
 
-        // 3. TVMaze
         if item.normalizedKey.hasPrefix("tvmaze_"),
            let showId = Int(item.normalizedKey.replacingOccurrences(of: "tvmaze_", with: "")) {
             let grouped = (try? await TVMazeClient.fetchRussianEpisodes(showId: showId)) ?? []
@@ -476,7 +482,136 @@ private extension DirectLegalMovie {
     }
 }
 
-// MARK: - AniLibria API v1 (Аниме без VPN, чёткие обложки и прямые HLS-серии)
+// MARK: - Безопасный каталог фильмов RuTube (JSONSerialization — никогда не падает)
+
+private enum RuTubeMovieCatalogClient {
+    private static let junk = [
+        "реакция", "обзор", "трейлер", "тизер", "нарезка", "моменты",
+        "прохождение", "геймплей", "майнкрафт", "роблокс", "гта", "манга",
+        "серия", "сезон", "выпуск", "шоу", "подкаст", "интервью", "стрим"
+    ]
+
+    static func searchMovies(query: String, limit: Int = 15) async -> [MediaSearchResult] {
+        var components = URLComponents(string: "https://rutube.ru/api/search/video/")
+        components?.queryItems = [
+            URLQueryItem(name: "query", value: query),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        guard let url = components?.url else { return [] }
+
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 10
+
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = root["results"] as? [[String: Any]] else {
+            return []
+        }
+
+        var items: [MediaSearchResult] = []
+        for dict in results {
+            guard let title = dict["title"] as? String, !title.isEmpty else { continue }
+            let idStr: String
+            if let s = dict["id"] as? String { idStr = s }
+            else if let n = dict["id"] as? Int { idStr = "\(n)" }
+            else { continue }
+
+            let dur: Int
+            if let d = dict["duration"] as? Int { dur = d }
+            else if let d = dict["duration"] as? Double { dur = Int(d) }
+            else { dur = 0 }
+
+            // Только полнометражные фильмы (от 55 до 240 минут)
+            guard dur >= 3300 && dur <= 14400 else { continue }
+
+            let lower = title.lowercased()
+            if junk.contains(where: { lower.contains($0) }) { continue }
+
+            let embedStr = (dict["embed_url"] as? String) ?? "https://rutube.ru/play/embed/\(idStr)"
+            guard let embedURL = URL(string: embedStr) else { continue }
+
+            let thumbStr = dict["thumbnail_url"] as? String
+            let thumbURL = thumbStr.flatMap { URL(string: $0) }
+            let desc = (dict["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            items.append(
+                MediaSearchResult(
+                    id: "rtmovie_\(idStr)",
+                    normalizedKey: "rtmovie_\(idStr)",
+                    providerName: "Фильмы",
+                    title: title,
+                    originalTitle: title,
+                    year: "\(dur / 60) мин",
+                    rating: 7.5,
+                    genre: "фильм",
+                    description: (desc?.isEmpty == false) ? desc! : "Полнометражный фильм.",
+                    isSeries: false,
+                    posterURL: thumbURL,
+                    backdropURL: thumbURL,
+                    pageURL: embedURL
+                )
+            )
+            if items.count >= limit { break }
+        }
+
+        return items
+    }
+}
+
+// MARK: - Встроенный резервный каталог фильмов (на случай сбоя API)
+
+private enum BuiltInMoviesCatalog {
+    static let allMovies: [MediaSearchResult] = [
+        make("m1", "Интерстеллар", "Interstellar", "2014", 8.6, "фантастика, драма", "Когда засуха приводит человечество к продовольственному кризису, коллектив исследователей отправляется сквозь червоточину в поисках нового дома."),
+        make("m2", "Начало", "Inception", "2010", 8.7, "фантастика, триллер", "Кобб — талантливый вор, лучший в искусстве извлечения секретов из глубин подсознания во время сна."),
+        make("m3", "Дюна", "Dune", "2021", 7.7, "фантастика, приключения", "Наследник знаменитого дома Атрейдесов отправляется на самую опасную планету во Вселенной — Арракис."),
+        make("m4", "Бойцовский клуб", "Fight Club", "1999", 8.7, "триллер, драма", "Сотрудник страховой компании страдает от бессонницы и знакомится с харизматичным продавцом мыла Тайлером Дёрденом."),
+        make("m5", "Джон Уик", "John Wick", "2014", 7.4, "боевик, триллер", "Бывший наёмный убийца возвращается в криминальный мир ради мести."),
+        make("m6", "Джентльмены", "The Gentlemen", "2019", 8.5, "криминал, комедия, боевик", "Талантливый выпускник Оксфорда решает продать свою прибыльную империю в Лондоне."),
+        make("m7", "1+1", "Intouchables", "2011", 8.8, "драма, комедия", "Пострадав в результате несчастного случая, богатый аристократ нанимает в помощники парня из пригорода."),
+        make("m8", "Остров проклятых", "Shutter Island", "2009", 8.5, "триллер, детектив", "Два судебных пристава отправляются на остров в лечебницу для умалишённых преступников, чтобы расследовать исчезновение пациентки."),
+        make("m9", "Матрица", "The Matrix", "1999", 8.5, "фантастика, боевик", "Хакер Нео узнаёт, что реальный мир — лишь компьютерная симуляция."),
+        make("m10", "Волк с Уолл-стрит", "The Wolf of Wall Street", "2013", 8.0, "комедия, драма, криминал", "История стремительного взлёта и падения нью-йоркского брокера Джордана Белфорта."),
+        make("m11", "Тёмный рыцарь", "The Dark Knight", "2008", 8.5, "боевик, триллер", "Бэтмен сталкивается с новым противником — гениальным и беспощадным Джокером."),
+        make("m12", "Зелёная книга", "Green Book", "2018", 8.4, "драма, комедия", "Вышибала Тони Болтун становится водителем знаменитого пианиста в турне по югу США.")
+    ]
+
+    static func shelves() -> [MediaShelf] {
+        [
+            MediaShelf(id: "bi_pop", title: "Популярные фильмы", items: allMovies),
+            MediaShelf(id: "bi_scifi", title: "Фантастика", items: allMovies.filter { $0.genre.contains("фантастика") }),
+            MediaShelf(id: "bi_action", title: "Боевики и криминал", items: allMovies.filter { $0.genre.contains("боевик") || $0.genre.contains("криминал") }),
+            MediaShelf(id: "bi_comedy", title: "Комедии и драмы", items: allMovies.filter { $0.genre.contains("комедия") || $0.genre.contains("драма") })
+        ].filter { !$0.items.isEmpty }
+    }
+
+    static func search(query: String) -> [MediaSearchResult] {
+        allMovies.filter {
+            $0.title.localizedCaseInsensitiveContains(query) || $0.originalTitle.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private static func make(_ id: String, _ title: String, _ orig: String, _ year: String, _ rating: Double, _ genre: String, _ desc: String) -> MediaSearchResult {
+        MediaSearchResult(
+            id: "builtin_\(id)",
+            normalizedKey: "builtin_\(id)",
+            providerName: "Фильмы",
+            title: title,
+            originalTitle: orig,
+            year: year,
+            rating: rating,
+            genre: genre,
+            description: desc,
+            isSeries: false,
+            posterURL: nil,
+            backdropURL: nil,
+            pageURL: URL(string: "https://rutube.ru")!
+        )
+    }
+}
+
+// MARK: - AniLibria API v1 (Аниме без VPN)
 
 private enum AniLibriaCatalogClient {
     struct CatalogResponse: Decodable { let data: [Release]? }
@@ -592,7 +727,7 @@ private enum AniLibriaCatalogClient {
     }
 }
 
-// MARK: - Kinopoisk Unofficial API (Фильмы и сериалы без VPN, на русском)
+// MARK: - Kinopoisk Unofficial API
 
 private enum KinopoiskClient {
     struct CollectionResponse: Decodable { let items: [FilmV22]? }
@@ -821,7 +956,7 @@ private enum RussianTextHelper {
     }
 }
 
-// MARK: - TVMaze API (запасной каталог сериалов)
+// MARK: - TVMaze API
 
 private enum TVMazeClient {
     struct SearchEntry: Decodable { let show: Show }
@@ -957,76 +1092,6 @@ private enum TVMazeClient {
     }
 }
 
-// MARK: - iTunes API (исправленный запасной поиск фильмов)
-
-private enum ITunesCatalogClient {
-    struct Response: Decodable { let results: [Item] }
-    struct Item: Decodable {
-        let trackId: Int?
-        let collectionId: Int?
-        let trackName: String?
-        let collectionName: String?
-        let artworkUrl100: String?
-        let releaseDate: String?
-        let primaryGenreName: String?
-        let longDescription: String?
-        let shortDescription: String?
-    }
-
-    static func search(query: String, limit: Int = 20) async throws -> [MediaSearchResult] {
-        let searchTerm = RussianTextHelper.hasCyrillic(query)
-            ? await RussianTextHelper.translateQueryToEnglish(query)
-            : query
-
-        let usResults = await fetch(term: searchTerm, country: "us", limit: limit)
-        if !usResults.isEmpty { return usResults }
-
-        return await fetch(term: query, country: "kz", limit: limit)
-    }
-
-    private static func fetch(term: String, country: String, limit: Int) async -> [MediaSearchResult] {
-        var components = URLComponents(string: "https://itunes.apple.com/search")
-        components?.queryItems = [
-            URLQueryItem(name: "term", value: term),
-            URLQueryItem(name: "country", value: country),
-            URLQueryItem(name: "media", value: "movie"),
-            URLQueryItem(name: "limit", value: "\(limit)")
-        ]
-        guard let url = components?.url else { return [] }
-
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 10
-
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let decoded = try? JSONDecoder().decode(Response.self, from: data) else {
-            return []
-        }
-
-        return decoded.results.compactMap { item in
-            guard let title = item.trackName ?? item.collectionName else { return nil }
-            let rawId = item.trackId ?? item.collectionId ?? title.hashValue
-            let year = String((item.releaseDate ?? "").prefix(4))
-            let hiResPoster = item.artworkUrl100?.replacingOccurrences(of: "100x100bb", with: "1000x1000bb")
-
-            return MediaSearchResult(
-                id: "itunes_\(rawId)",
-                normalizedKey: "itunes_\(rawId)",
-                providerName: "Фильмы",
-                title: title,
-                originalTitle: title,
-                year: year.isEmpty ? "—" : year,
-                rating: 7.6,
-                genre: (item.primaryGenreName ?? "кино").lowercased(),
-                description: item.longDescription ?? item.shortDescription ?? "Описание отсутствует.",
-                isSeries: false,
-                posterURL: hiResPoster.flatMap { URL(string: $0) },
-                backdropURL: hiResPoster.flatMap { URL(string: $0) },
-                pageURL: URL(string: "https://rutube.ru")!
-            )
-        }
-    }
-}
-
 // MARK: - TMDB API
 
 private enum TMDBClient {
@@ -1136,67 +1201,5 @@ private enum TMDBClient {
                 pageURL: URL(string: "https://rutube.ru")!
             )
         }
-        
-    }
-}
-// MARK: - RuTube Movies (Гарантированный каталог и поиск фильмов без VPN)
-
-private enum RuTubeMovieCatalogClient {
-    struct Response: Decodable { let results: [Item]? }
-    struct Item: Decodable {
-        let id: String
-        let title: String
-        let description: String?
-        let duration: Int?
-        let thumbnail_url: String?
-        let embed_url: String?
-    }
-
-    private static let junk = [
-        "реакция", "обзор", "трейлер", "тизер", "нарезка", "моменты",
-        "прохождение", "геймплей", "майнкрафт", "роблокс", "гта", "манга", "серия", "сезон"
-    ]
-
-    static func searchMovies(query: String, limit: Int = 15) async throws -> [MediaSearchResult] {
-        var components = URLComponents(string: "https://rutube.ru/api/search/video/")
-        components?.queryItems = [
-            URLQueryItem(name: "query", value: query),
-            URLQueryItem(name: "format", value: "json")
-        ]
-        guard let url = components?.url else { return [] }
-
-        var req = URLRequest(url: url)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 10
-
-        let (data, _) = try await URLSession.shared.data(for: req)
-        let decoded = try JSONDecoder().decode(Response.self, from: data)
-
-        return (decoded.results ?? []).compactMap { item in
-            let dur = item.duration ?? 0
-            guard dur >= 3600 && dur <= 14400 else { return nil }
-            let lower = item.title.lowercased()
-            if junk.contains(where: { lower.contains($0) }) { return nil }
-
-            let embedStr = item.embed_url ?? "https://rutube.ru/play/embed/\(item.id)"
-            guard let embedURL = URL(string: embedStr) else { return nil }
-            let thumb = item.thumbnail_url.flatMap { URL(string: $0) }
-
-            return MediaSearchResult(
-                id: "rtmovie_\(item.id)",
-                normalizedKey: "rtmovie_\(item.id)",
-                providerName: "Фильмы",
-                title: item.title,
-                originalTitle: item.title,
-                year: "\(dur / 60) мин",
-                rating: 7.5,
-                genre: "фильм",
-                description: (item.description?.isEmpty == false) ? item.description! : "Полнометражный фильм.",
-                isSeries: false,
-                posterURL: thumb,
-                backdropURL: thumb,
-                pageURL: embedURL
-            )
-        }.prefix(limit).map { $0 }
     }
 }
