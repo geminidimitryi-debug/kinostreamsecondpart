@@ -56,32 +56,44 @@ struct KPPosterImage: View {
     let url: URL?
     var cornerRadius: CGFloat = 10
 
+    @State private var loadedImage: UIImage?
+
+    private var displayImage: UIImage? {
+        if let loadedImage { return loadedImage }
+        if let url { return PosterCache.shared.memoryImage(for: url) }
+        return nil
+    }
+
     var body: some View {
-        Color.clear
-            .overlay {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    case .failure, .empty:
-                        ZStack {
-                            LinearGradient(
-                                colors: [KPTheme.surfaceElevated, KPTheme.surface],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                            Image(systemName: "film")
-                                .font(.title2)
-                                .foregroundStyle(.white.opacity(0.25))
-                        }
-                    @unknown default:
-                        KPTheme.surface
-                    }
-                }
+        ZStack {
+            KPTheme.surface
+
+            if let uiImage = displayImage {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "film")
+                    .font(.title3)
+                    .foregroundStyle(KPTheme.textSecondary.opacity(0.4))
             }
-            .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .task(id: url) {
+            guard let url else {
+                loadedImage = nil
+                return
+            }
+            if let cached = PosterCache.shared.memoryImage(for: url) {
+                loadedImage = cached
+                return
+            }
+            loadedImage = nil
+            let img = await PosterCache.shared.loadImage(for: url)
+            if !Task.isCancelled {
+                loadedImage = img
+            }
+        }
     }
 }

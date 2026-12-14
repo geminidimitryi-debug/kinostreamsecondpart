@@ -195,7 +195,36 @@ enum AutoStreamResolver {
             blockedIds: blockedIds
         )
 
-        var combined = specialAnimeVideos + Array(strictResults.prefix(6))
+        // Пробуем достать проверенный прямой HLS-поток (.m3u8) с RuTube API,
+        // чтобы фильм открывался сразу в нашем CustomApplePlayerView (без интерфейса RuTube).
+        let topStrict = Array(strictResults.prefix(4))
+        var enrichedStrict: [ResolvedVideo] = []
+        await withTaskGroup(of: ResolvedVideo.self) { group in
+            for video in topStrict {
+                group.addTask {
+                    if video.id.hasPrefix("rt_") {
+                        let rtId = String(video.id.dropFirst(3))
+                        if let hls = await fetchVerifiedRuTubeHLS(videoId: rtId) {
+                            return ResolvedVideo(
+                                id: video.id,
+                                sourceName: "RuTube (Нативный HLS)",
+                                title: video.title,
+                                durationSeconds: video.durationSeconds,
+                                embedURL: video.embedURL,
+                                directStreamURL: hls,
+                                score: video.score + 20
+                            )
+                        }
+                    }
+                    return video
+                }
+            }
+            for await item in group {
+                enrichedStrict.append(item)
+            }
+        }
+
+        var combined = specialAnimeVideos + enrichedStrict
         combined.sort { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             return lhs.durationSeconds > rhs.durationSeconds
@@ -705,6 +734,39 @@ enum AutoStreamResolver {
         } catch {
             return []
         }
+    }
+
+    /// Получает прямую ссылку .m3u8 через RuTube play/options и проверяет, что поток реально отдаёт #EXTM3U
+    private static func fetchVerifiedRuTubeHLS(videoId: String) async -> URL? {
+        guard let url = URL(string: "https://rutube.ru/api/play/options/\(videoId)/?format=json&no_404=true") else {
+            return nil
+        }
+
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://rutube.ru/", forHTTPHeaderField: "Referer")
+        req.timeoutInterval = 6
+
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let balancer = root["video_balancer"] as? [String: Any],
+              let m3u8Str = balancer["m3u8"] as? String,
+              let m3u8URL = URL(string: m3u8Str) else {
+            return nil
+        }
+
+        // Проверяем, что AVPlayer сможет прочитать манифест без 403/чёрного экрана
+        var checkReq = URLRequest(url: m3u8URL)
+        checkReq.timeoutInterval = 5
+        guard let (m3u8Data, response) = try? await URLSession.shared.data(for: checkReq),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let text = String(data: m3u8Data, encoding: .utf8),
+              text.contains("#EXTM3U") else {
+            return nil
+        }
+
+        return m3u8URL
     }
 
     // MARK: - VK Video API + Публичный веб-поиск без токена
