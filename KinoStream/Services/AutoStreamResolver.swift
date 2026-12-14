@@ -136,7 +136,6 @@ enum AutoStreamResolver {
                 specialAnimeVideos.append(al)
             }
 
-            // Если уже нашли точный AniLibria HLS (для выбранной озвучки) или Kodik — отдаём сразу!
             if !specialAnimeVideos.isEmpty && (wantsAniLibria || !kodikFound.isEmpty) {
                 return Array(specialAnimeVideos.prefix(8))
             }
@@ -196,39 +195,13 @@ enum AutoStreamResolver {
             blockedIds: blockedIds
         )
 
-        let top = Array(strictResults.prefix(6))
-
-        // Пробуем извлечь прямой поток (.m3u8/.mp4) для запуска в CustomApplePlayerView
-        var enriched: [ResolvedVideo] = []
-        await withTaskGroup(of: (Int, ResolvedVideo).self) { group in
-            for (idx, video) in top.enumerated() {
-                group.addTask {
-                    let stream = await extractDirectStream(from: video.embedURL)
-                    let updated = ResolvedVideo(
-                        id: video.id,
-                        sourceName: video.sourceName,
-                        title: video.title,
-                        durationSeconds: video.durationSeconds,
-                        embedURL: video.embedURL,
-                        directStreamURL: stream,
-                        score: video.score
-                    )
-                    return (idx, updated)
-                }
-            }
-            for await pair in group {
-                enriched.append(pair.1)
-            }
-        }
-
-        var combined = specialAnimeVideos + enriched
+        var combined = specialAnimeVideos + Array(strictResults.prefix(6))
         combined.sort { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             return lhs.durationSeconds > rhs.durationSeconds
         }
 
-        // 3. Гарантированный фолбэк для VK Видео: если пользователь выбрал «Только VK Видео»,
-        //    а API/HTML не отдали прямую ссылку, открываем поиск VK Видео прямо в плеере вместо пустого экрана.
+        // 3. Гарантированный фолбэк для VK Видео
         if combined.isEmpty && preferredSource == .vk {
             let vkQuery = queries.first ?? title
             if let encoded = vkQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
@@ -260,7 +233,6 @@ enum AutoStreamResolver {
     ) async -> ResolvedVideo? {
         let combinedTitle = normalize("\(title) \(originalTitle)")
 
-        // 1. Сначала проверяем поле «Сайт для Бесстыжих» из Настроек на iPhone
         let userShamelessTemplate = PlayerSettings.shared.shamelessSiteTemplate
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !userShamelessTemplate.isEmpty,
@@ -274,7 +246,6 @@ enum AutoStreamResolver {
             )
         }
 
-        // 2. Проверяем список в SourcesConfig.titleSiteOverrides
         for rule in SourcesConfig.titleSiteOverrides {
             let cleanTemplate = rule.urlTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanTemplate.isEmpty else { continue }
@@ -324,7 +295,6 @@ enum AutoStreamResolver {
             )
         }
 
-        // Ищем прямой поток (.m3u8/.mp4) на странице и внутри её iframe-плеера
         let extracted = await extractDirectOrEmbed(from: targetURL)
 
         return ResolvedVideo(
@@ -360,7 +330,6 @@ enum AutoStreamResolver {
 
         let unescaped = rawText.replacingOccurrences(of: "\\/", with: "/")
 
-        // 1. Ищем прямой .m3u8 или .mp4 поток
         let streamPattern = #"https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?"#
         if let regex = try? NSRegularExpression(pattern: streamPattern, options: [.caseInsensitive]) {
             let range = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
@@ -372,7 +341,6 @@ enum AutoStreamResolver {
             }
         }
 
-        // 2. Если на основной странице потока нет — ищем iframe с видеоплеером и заглядываем в него
         guard depth == 0 else { return (nil, nil) }
 
         let iframePattern = #"<iframe[^>]+src=["']([^"']+)["']"#
@@ -383,7 +351,6 @@ enum AutoStreamResolver {
                 let rawSrc = String(unescaped[r]).trimmingCharacters(in: .whitespacesAndNewlines)
                 let lowerSrc = rawSrc.lowercased()
 
-                // Пропускаем рекламные и служебные фреймы
                 if lowerSrc.contains("google") || lowerSrc.contains("yandex") || lowerSrc.contains("doubleclick") || lowerSrc.contains("vk.com/widget") {
                     continue
                 }
@@ -481,7 +448,6 @@ enum AutoStreamResolver {
                         let apiItems = await searchVKAPI(query: query, minDuration: minDuration, token: vkToken)
                         if !apiItems.isEmpty { return apiItems }
                     }
-                    // Если токена нет или он не сработал — ищем по публичной веб-выдаче VK Видео
                     return await searchVKPublicWeb(query: query)
                 }
             }
@@ -521,7 +487,6 @@ enum AutoStreamResolver {
             if isSeries && containsEpisodeRange(in: normTitle) { continue }
             if isForeignShow && foreignRemakeMarkers.contains(where: { normTitle.contains($0) }) { continue }
 
-            // Если длительность известна (> 0), проверяем диапазон
             if item.durationSeconds > 0 {
                 guard durationRange.contains(item.durationSeconds) else { continue }
             }
@@ -787,7 +752,6 @@ enum AutoStreamResolver {
         }
     }
 
-    /// Публичный поиск по VK Видео без токена (извлекает video_ext.php из HTML выдачи)
     private static func searchVKPublicWeb(query: String) async -> [ResolvedVideo] {
         guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(string: "https://vkvideo.ru/?q=\(encoded)") else {

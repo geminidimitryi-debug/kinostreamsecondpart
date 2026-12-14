@@ -24,7 +24,6 @@ struct UniversalPlayerView: View {
     @State private var resolvedVideos: [ResolvedVideo] = []
     @State private var selectedVideoIndex = 0
     @State private var resolveNonce = UUID()
-    @State private var interceptedStreamURL: URL?
 
     @State private var showModerationSheet = false
     @State private var seekCommand: SeekCommand?
@@ -80,10 +79,10 @@ struct UniversalPlayerView: View {
         resolvedVideos.indices.contains(selectedVideoIndex) ? resolvedVideos[selectedVideoIndex] : nil
     }
 
+    /// Нативный Apple-плеер используем ТОЛЬКО для гарантированно открытых HLS/MP4 потоков (AniLibria, прямые ссылки)
     private var resolvedDirectURL: URL? {
         if let custom = activeCustomLink, custom.isDirect { return custom.url }
         if currentIsDirectStream { return currentStreamURL }
-        if let intercepted = interceptedStreamURL { return intercepted }
         return activeVideo?.directStreamURL
     }
 
@@ -150,9 +149,13 @@ struct UniversalPlayerView: View {
                     ProgressView()
                         .tint(KPTheme.accentOrange)
                         .scaleEffect(1.3)
-                    Text("Загружаем в наш плеер (\(subtitle))...")
+                    Text("Ищем видео (\(subtitle))...")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
+                    Button("Отмена") { dismiss() }
+                        .font(.caption.bold())
+                        .foregroundStyle(KPTheme.textSecondary)
+                        .padding(.top, 8)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let directURL = resolvedDirectURL {
@@ -173,27 +176,29 @@ struct UniversalPlayerView: View {
                     handleProgressUpdate(current: current, duration: duration)
                 }
             } else if let custom = activeCustomLink, !custom.isDirect {
-                AdBlockWebPlayerView(
-                    url: custom.url,
-                    startTimeSeconds: currentSeconds,
-                    seekCommand: seekCommand,
-                    onDirectStreamFound: { interceptedStreamURL = $0 }
-                ) { current, duration in
-                    handleProgressUpdate(current: current, duration: duration)
+                VStack(spacing: 0) {
+                    compactControlBar
+                    AdBlockWebPlayerView(
+                        url: custom.url,
+                        startTimeSeconds: currentSeconds,
+                        seekCommand: seekCommand
+                    ) { current, duration in
+                        handleProgressUpdate(current: current, duration: duration)
+                    }
+                    .id("custom_\(custom.url.absoluteString)_\(currentSeason)_\(currentEpisode)")
                 }
-                .id("custom_\(custom.url.absoluteString)_\(currentSeason)_\(currentEpisode)")
-                .ignoresSafeArea()
             } else if let video = activeVideo {
-                AdBlockWebPlayerView(
-                    url: video.embedURL,
-                    startTimeSeconds: currentSeconds,
-                    seekCommand: seekCommand,
-                    onDirectStreamFound: { interceptedStreamURL = $0 }
-                ) { current, duration in
-                    handleProgressUpdate(current: current, duration: duration)
+                VStack(spacing: 0) {
+                    compactControlBar
+                    AdBlockWebPlayerView(
+                        url: video.embedURL,
+                        startTimeSeconds: currentSeconds,
+                        seekCommand: seekCommand
+                    ) { current, duration in
+                        handleProgressUpdate(current: current, duration: duration)
+                    }
+                    .id("\(video.id)_\(currentSeason)_\(currentEpisode)")
                 }
-                .id("\(video.id)_\(currentSeason)_\(currentEpisode)")
-                .ignoresSafeArea()
             } else {
                 notFoundPlaceholder
             }
@@ -249,15 +254,9 @@ struct UniversalPlayerView: View {
                 activeVideo: activeVideo,
                 currentSourcePreference: activeSourcePreference,
                 currentCustomURL: episodeRule?.customURLString,
-                onChangeSource: { newSource in
-                    saveSourcePreference(newSource)
-                },
-                onBlockCurrentVideo: {
-                    blockCurrentVideo()
-                },
-                onSaveCustomURL: { rawURL in
-                    saveCustomEpisodeURL(rawURL)
-                }
+                onChangeSource: { newSource in saveSourcePreference(newSource) },
+                onBlockCurrentVideo: { blockCurrentVideo() },
+                onSaveCustomURL: { rawURL in saveCustomEpisodeURL(rawURL) }
             )
             .presentationDetents([.medium, .large])
         }
@@ -282,6 +281,76 @@ struct UniversalPlayerView: View {
         }
     }
 
+    private var compactControlBar: some View {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(KPTheme.surface, in: Circle())
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(request.media.title)
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(KPTheme.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button { showModerationSheet = true } label: {
+                Image(systemName: "flag.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(KPTheme.accentOrangeLight)
+                    .frame(width: 32, height: 32)
+                    .background(KPTheme.surface, in: Circle())
+            }
+
+            if resolvedVideos.count > 1 && activeCustomLink == nil {
+                Menu {
+                    ForEach(Array(resolvedVideos.enumerated()), id: \.element.id) { index, video in
+                        Button {
+                            selectedVideoIndex = index
+                        } label: {
+                            let label = "\(video.sourceName): \(video.title) (\(video.formattedDuration))"
+                            if index == selectedVideoIndex {
+                                Label(label, systemImage: "checkmark")
+                            } else {
+                                Text(label)
+                            }
+                        }
+                    }
+                } label: {
+                    Text("\(selectedVideoIndex + 1)/\(resolvedVideos.count)")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(KPTheme.surface, in: Capsule())
+                }
+            }
+
+            if let next = nextEpisodeTarget {
+                Button { goToNextEpisode(next) } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(KPTheme.surface, in: Circle())
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.black)
+    }
+
     private var notFoundPlaceholder: some View {
         VStack(spacing: 14) {
             Image(systemName: "film.stack")
@@ -290,7 +359,7 @@ struct UniversalPlayerView: View {
             Text("Полное видео не найдено")
                 .font(.headline)
                 .foregroundStyle(.white)
-            Text("Попробуйте сменить озвучку или открыть меню исправления.")
+            Text("Попробуйте сменить озвучку, переключить площадку или вставить ссылку.")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)
@@ -304,9 +373,7 @@ struct UniversalPlayerView: View {
                     .padding(.vertical, 11)
                     .background(.ultraThinMaterial, in: Capsule())
 
-                Button {
-                    showModerationSheet = true
-                } label: {
+                Button { showModerationSheet = true } label: {
                     Label("Исправить", systemImage: "flag.fill")
                         .font(.subheadline.bold())
                         .foregroundStyle(.white)
@@ -357,9 +424,7 @@ struct UniversalPlayerView: View {
         let descriptor = FetchDescriptor<MediaModerationRule>(
             predicate: #Predicate { $0.mediaKey == targetKey }
         )
-        if let existing = try? modelContext.fetch(descriptor).first {
-            return existing
-        }
+        if let existing = try? modelContext.fetch(descriptor).first { return existing }
         let created = MediaModerationRule(mediaKey: targetKey)
         modelContext.insert(created)
         return created
@@ -380,7 +445,6 @@ struct UniversalPlayerView: View {
         rule.addBlockedVideoId(bad.id)
         try? modelContext.save()
 
-        interceptedStreamURL = nil
         resolvedVideos.removeAll { $0.id == bad.id }
         selectedVideoIndex = 0
         showTemporaryBanner("Видео скрыто, переключили на следующее")
@@ -391,7 +455,6 @@ struct UniversalPlayerView: View {
         rule.customURLString = rawURL
         rule.updatedAt = .now
         try? modelContext.save()
-        interceptedStreamURL = nil
         if rawURL == nil {
             resolveNonce = UUID()
             showTemporaryBanner("Ручная ссылка сброшена")
@@ -402,7 +465,24 @@ struct UniversalPlayerView: View {
 
     @MainActor
     private func resolveAutomatically() async {
-        interceptedStreamURL = nil
+        // Если карточка уже пришла с прямым embed URL (например, из каталога RuTube Movies)
+        if request.media.normalizedKey.hasPrefix("rtmovie_"),
+           !request.media.isSeries,
+           activeCustomLink == nil {
+            resolvedVideos = [
+                ResolvedVideo(
+                    id: request.media.normalizedKey,
+                    sourceName: "RuTube",
+                    title: request.media.title,
+                    durationSeconds: 5400,
+                    embedURL: request.media.pageURL,
+                    directStreamURL: nil,
+                    score: 500
+                )
+            ]
+            isResolving = false
+            return
+        }
 
         guard !currentIsDirectStream, activeCustomLink == nil else {
             resolvedVideos = []
@@ -413,7 +493,9 @@ struct UniversalPlayerView: View {
         selectedVideoIndex = 0
 
         let blocked = episodeRule?.blockedVideoIds ?? []
-        let isAnime = request.media.normalizedKey.hasPrefix("shiki_")
+        let isAnime = request.media.normalizedKey.hasPrefix("anilibria_") ||
+            request.media.normalizedKey.hasPrefix("shiki_") ||
+            request.media.genre.lowercased().contains("аниме")
 
         resolvedVideos = await AutoStreamResolver.resolve(
             title: request.media.title,
@@ -465,7 +547,6 @@ struct UniversalPlayerView: View {
         autoNextCountdown = nil
         autoNextCancelled = false
         introSkipped = false
-        interceptedStreamURL = nil
         totalDuration = 0
         currentSeconds = 0
 
@@ -480,7 +561,6 @@ struct UniversalPlayerView: View {
 
     private func switchVoiceover(to option: VoiceoverStreamOption) {
         guard option.name != currentVoiceoverName else { return }
-        interceptedStreamURL = nil
         currentVoiceoverName = option.name
         currentStreamURL = option.streamURL
         currentIsDirectStream = option.isDirectStream

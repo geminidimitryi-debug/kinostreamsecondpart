@@ -95,20 +95,23 @@ final class SearchAggregator {
     private func loadMovieShelves() async -> [MediaShelf] {
         // 1. Kinopoisk Unofficial API (работает без VPN, 100% на русском)
         if !kpKey.isEmpty {
-            let specs: [(id: String, title: String, type: String)] = [
-                ("kp_m_pop", "Популярные фильмы", "TOP_POPULAR_MOVIES"),
-                ("kp_m_top", "Топ 250 фильмов", "TOP_250_MOVIES"),
-                ("kp_m_fam", "Семейные", "FAMILY"),
-                ("kp_m_com", "Комиксы и блокбастеры", "COMICS_THEME")
-            ]
-            var kpShelves: [MediaShelf] = []
-            for spec in specs {
-                let items = (try? await KinopoiskClient.fetchCollection(type: spec.type, apiKey: kpKey)) ?? []
-                if !items.isEmpty {
-                    kpShelves.append(MediaShelf(id: spec.id, title: spec.title, items: items))
-                }
+            // 3. Гарантированный каталог фильмов без VPN (RuTube Movies, от 60 мин)
+        let specs: [(id: String, title: String, query: String)] = [
+            ("m_pop", "Популярные фильмы", "фильм полностью hd"),
+            ("m_action", "Боевики", "боевик фильм полностью"),
+            ("m_scifi", "Фантастика", "фантастика фильм полностью"),
+            ("m_comedy", "Комедии", "комедия фильм полностью"),
+            ("m_thriller", "Триллеры и драмы", "триллер фильм полностью")
+        ]
+
+        var shelves: [MediaShelf] = []
+        for spec in specs {
+            let items = (try? await RuTubeMovieCatalogClient.searchMovies(query: spec.query, limit: 12)) ?? []
+            if !items.isEmpty {
+                shelves.append(MediaShelf(id: spec.id, title: spec.title, items: items))
             }
-            if !kpShelves.isEmpty { return kpShelves }
+        }
+        return shelves
         }
 
         // 2. TMDB (если указан ключ)

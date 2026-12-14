@@ -24,46 +24,105 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         userContentController.add(weakHandler, name: "videoProgress")
         userContentController.add(weakHandler, name: "directStream")
 
-        // 1. Перехват .m3u8 / .mp4 на уровне fetch и XMLHttpRequest до загрузки плеера (работает и для blob:)
-        let networkSnifferScript = """
+        // 1. Изоляция плеера на родительской странице сайта (скрывает весь сайт, оставляет только видео/iframe на весь экран)
+        let isolatePlayerScript = """
         (function() {
-            if (window.__kpSnifferInstalled) return;
-            window.__kpSnifferInstalled = true;
-            let sent = false;
+            if (window.top !== window.self) return;
 
-            function reportIfStream(rawUrl) {
-                if (sent || !rawUrl || typeof rawUrl !== 'string') return;
-                const lower = rawUrl.toLowerCase();
-                if ((lower.includes('.m3u8') || lower.includes('.mp4')) && !lower.startsWith('blob:')) {
-                    try {
-                        const abs = new URL(rawUrl, window.location.href).href;
-                        sent = true;
-                        window.webkit.messageHandlers.directStream.postMessage(abs);
-                    } catch (e) {}
+            let isolated = false;
+            const host = (window.location.hostname || '').toLowerCase();
+            // Для чистых embed-ссылок RuTube/VK изоляция не нужна — они уже на весь экран
+            if (host.includes('rutube.ru') && window.location.pathname.includes('/play/embed/')) return;
+            if (host.includes('vk.com') && window.location.pathname.includes('video_ext.php')) return;
+
+            function isAdFrame(el) {
+                const src = (el.getAttribute('src') || '').toLowerCase();
+                const id = (el.id || '').toLowerCase();
+                const cls = (el.className || '').toString().toLowerCase();
+                const bad = ['google', 'yandex', 'doubleclick', 'ads', 'banner', 'widget', 'comment', 'chat', 'vk.com/widget', 'telegram'];
+                return bad.some(k => src.includes(k) || id.includes(k) || cls.includes(k));
+            }
+
+            function findMainPlayer() {
+                // Сначала ищем самый крупный не-рекламный iframe (обычно это видеоплеер)
+                const iframes = Array.from(document.querySelectorAll('iframe')).filter(f => !isAdFrame(f));
+                let bestFrame = null;
+                let bestArea = 0;
+                for (const f of iframes) {
+                    const rect = f.getBoundingClientRect();
+                    const area = rect.width * rect.height;
+                    if (rect.width >= 200 && rect.height >= 120 && area > bestArea) {
+                        bestArea = area;
+                        bestFrame = f;
+                    }
                 }
+                if (bestFrame) return bestFrame;
+
+                // Если iframe нет — ищем сам тег <video> или его контейнер (VideoJS / PlayerJS)
+                const playerBox = document.querySelector('#player, .player, .video-js, [id*="player"], [class*="player-container"]');
+                if (playerBox && playerBox.querySelector('video')) return playerBox;
+
+                const video = document.querySelector('video');
+                if (video) return video;
+
+                return null;
             }
 
-            const origFetch = window.fetch;
-            if (origFetch) {
-                window.fetch = function(input, init) {
-                    const url = (typeof input === 'string') ? input : (input && input.url);
-                    reportIfStream(url);
-                    return origFetch.apply(this, arguments);
-                };
+            function isolateNow() {
+                if (isolated) return;
+                const target = findMainPlayer();
+                if (!target) return;
+
+                isolated = true;
+
+                // Помечаем целевой элемент и всех его родителей, чтобы скрыть всё остальное на сайте
+                let curr = target;
+                while (curr && curr !== document.documentElement) {
+                    curr.setAttribute('data-kp-keep', '1');
+                    curr = curr.parentElement;
+                }
+
+                const style = document.createElement('style');
+                style.textContent = `
+                    html, body {
+                        margin: 0 !important;
+                        padding: 0 !important;
+                        width: 100vw !important;
+                        height: 100vh !important;
+                        overflow: hidden !important;
+                        background: #000 !important;
+                    }
+                    body *:not([data-kp-keep="1"]):not([data-kp-keep="1"] *) {
+                        display: none !important;
+                        visibility: hidden !important;
+                    }
+                    [data-kp-player="1"] {
+                        position: fixed !important;
+                        top: 0 !important;
+                        left: 0 !important;
+                        width: 100vw !important;
+                        height: 100vh !important;
+                        max-width: 100vw !important;
+                        max-height: 100vh !important;
+                        border: 0 !important;
+                        margin: 0 !important;
+                        padding: 0 !important;
+                        z-index: 2147483647 !important;
+                        background: #000 !important;
+                    }
+                `;
+                document.documentElement.appendChild(style);
+                target.setAttribute('data-kp-player', '1');
             }
 
-            const origOpen = XMLHttpRequest.prototype.open;
-            XMLHttpRequest.prototype.open = function(method, url) {
-                reportIfStream(url);
-                return origOpen.apply(this, arguments);
-            };
+            setInterval(isolateNow, 500);
         })();
         """
 
-        let startScript = WKUserScript(source: networkSnifferScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
-        userContentController.addUserScript(startScript)
+        let mainFrameScript = WKUserScript(source: isolatePlayerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        userContentController.addUserScript(mainFrameScript)
 
-        // 2. Автозапуск, очистка лишних элементов и отслеживание прогресса
+        // 2. Автозапуск, очистка лишних кнопок и отслеживание таймкода (работает и внутри iframe)
         let domScriptSource = """
         (function() {
             const style = document.createElement('style');
@@ -98,7 +157,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
 
                 if (!autoPlayed) {
                     const playBtn = document.querySelector(
-                        'button[aria-label*="Воспроизвести"], button[aria-label*="Play"], [class*="playButton"], [class*="play-button"], .vjs-big-play-button'
+                        'button[aria-label*="Воспроизвести"], button[aria-label*="Play"], [class*="playButton"], [class*="play-button"], .vjs-big-play-button, pjsdiv[id*="play"]'
                     );
                     if (playBtn) {
                         playBtn.click();
@@ -111,14 +170,6 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
 
                 v.setAttribute('playsinline', '');
                 v.setAttribute('webkit-playsinline', '');
-
-                const src = v.currentSrc || v.src || '';
-                if (src && !src.startsWith('blob:') && (src.includes('.m3u8') || src.includes('.mp4'))) {
-                    if (!v.dataset.kpNotified) {
-                        v.dataset.kpNotified = '1';
-                        window.webkit.messageHandlers.directStream.postMessage(src);
-                    }
-                }
 
                 if (!autoPlayed && v.paused) {
                     const p = v.play();
