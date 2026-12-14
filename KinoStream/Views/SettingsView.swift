@@ -35,6 +35,7 @@ struct SettingsView: View {
                     Text("Аниме в озвучке AniLibria работает сразу в нативном плеере без токенов. Для «Бесстыжих» вставьте ссылку на сайт с {season} и {episode} — например: https://site.ru/season-{season}/episode-{episode}")
                 }
                 .listRowBackground(KPTheme.surface)
+
                 // MARK: - Заставки
                 Section {
                     Toggle("Показывать «Пропустить заставку»", isOn: $settings.skipIntroEnabled)
@@ -141,3 +142,24 @@ struct SettingsView: View {
                     Text("Бесплатный ключ с kinopoiskapiunofficial.tech открывает все русские и зарубежные фильмы, сериалы и чёткие обложки без VPN.")
                 }
                 .listRowBackground(KPTheme.surface)
+            }
+            .scrollContentBackground(.hidden)
+            .background(KPTheme.background)
+            .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.large)
+        }
+    }
+
+    private func presetButton(_ title: String, value: Int, current: Int, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(value == current ? .white : KPTheme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(value == current ? KPTheme.accentOrange : KPTheme.surfaceElevated)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
