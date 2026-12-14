@@ -42,6 +42,7 @@ final class PosterCache: @unchecked Sendable {
 
         // 2. Скачиваем один раз и сохраняем на диск
         var request = URLRequest(url: url)
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 15
         request.cachePolicy = .returnCacheDataElseLoad
 
@@ -57,7 +58,7 @@ final class PosterCache: @unchecked Sendable {
 
         ioQueue.async { [fileManager] in
             try? data.write(to: fileURL, options: .atomic)
-            _ = fileManager // удерживаем ссылку
+            _ = fileManager
         }
 
         return image
