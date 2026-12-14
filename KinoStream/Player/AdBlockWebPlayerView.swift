@@ -8,7 +8,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
     var enableStreamSniffer: Bool = false
     let startTimeSeconds: Double
     let seekCommand: SeekCommand?
-    var onDirectStreamFound: ((URL, String?) -> Void)? = nil
+    var onDirectStreamFound: ((URL, [String: String]) -> Void)? = nil
     let onProgress: (Double, Double) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -33,40 +33,73 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         userContentController.add(weakHandler, name: "videoProgress")
         userContentController.add(weakHandler, name: "directStream")
 
-        // 0. Перехватчик .m3u8 / .mp4 для сторонних сайтов (Бесстыжие, Декстер и др.)
+        // 0. Расширенный перехватчик потоков (.m3u8 / manifest / hls / .mp4) для сторонних сайтов
         if enableStreamSniffer {
             let snifferScript = """
             (function() {
                 if (window.__kpSnifferInstalled) return;
                 window.__kpSnifferInstalled = true;
-                let sent = false;
+                window.__kpSentURLs = new Set();
+                window.__kpLastStreamURL = null;
 
                 function isAdStream(u) {
                     const low = u.toLowerCase();
-                    const bad = ['doubleclick', 'googlesyndication', 'yandex', 'preroll', 'vast', 'banner', '/ads/', 'adserver', 'promo'];
+                    const bad = [
+                        'doubleclick', 'googlesyndication', 'yandex', 'preroll', 'vast',
+                        'banner', '/ads/', 'adserver', 'promo', 'trailer', 'preview', 'thumb',
+                        '.vtt', '.srt', '.jpg', '.jpeg', '.png', '.webp', '.svg', '.css', '.js'
+                    ];
                     return bad.some(k => low.includes(k));
                 }
 
-                function reportIfStream(rawUrl) {
-                    if (sent || !rawUrl || typeof rawUrl !== 'string') return;
-                    const lower = rawUrl.toLowerCase();
-                    if (lower.startsWith('blob:') || isAdStream(lower)) return;
-                    const isHLS = lower.includes('.m3u8');
-                    const isMP4 = lower.includes('.mp4') && !lower.includes('preview') && !lower.includes('thumb');
-                    if (!isHLS && !isMP4) return;
+                function isVideoStreamURL(u) {
+                    const low = u.toLowerCase();
+                    if (!low.startsWith('http') || low.startsWith('blob:') || isAdStream(low)) return false;
+                    return low.includes('.m3u8')
+                        || low.includes('m3u8')
+                        || low.includes('/hls/')
+                        || low.includes('manifest')
+                        || low.includes('playlist')
+                        || low.includes('.mp4');
+                }
 
+                window.__kpSendStream = function(rawUrl, delayMs) {
+                    if (!rawUrl || typeof rawUrl !== 'string') return;
                     try {
                         const abs = new URL(rawUrl, window.location.href).href;
-                        const ref = window.location.href;
-                        sent = true;
-                        // Пауза 900мс: если родительская страница перезагрузит iframe на нужную серию,
-                        // старый таймер отменится, и в плеер пойдёт поток именно выбранной серии.
-                        setTimeout(() => {
-                            window.webkit.messageHandlers.directStream.postMessage({
-                                url: abs,
-                                referer: ref
-                            });
-                        }, 900);
+                        if (!abs.startsWith('http') || abs.startsWith('blob:') || isAdStream(abs)) return;
+                        if (window.__kpSentURLs.has(abs)) return;
+                        window.__kpSentURLs.add(abs);
+                        window.__kpLastStreamURL = abs;
+
+                        const payload = {
+                            url: abs,
+                            referer: window.location.href,
+                            origin: window.location.origin,
+                            cookie: document.cookie || ''
+                        };
+
+                        const send = () => {
+                            try {
+                                window.webkit.messageHandlers.directStream.postMessage(payload);
+                            } catch (e) {}
+                        };
+
+                        if (delayMs > 0) {
+                            setTimeout(send, delayMs);
+                        } else {
+                            send();
+                        }
+                    } catch (e) {}
+                };
+
+                function inspectCandidate(rawUrl) {
+                    if (!rawUrl || typeof rawUrl !== 'string') return;
+                    try {
+                        const abs = new URL(rawUrl, window.location.href).href;
+                        if (isVideoStreamURL(abs)) {
+                            window.__kpSendStream(abs, 800);
+                        }
                     } catch (e) {}
                 }
 
@@ -74,16 +107,28 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 if (origFetch) {
                     window.fetch = function(input, init) {
                         const u = (typeof input === 'string') ? input : (input && input.url);
-                        reportIfStream(u);
+                        inspectCandidate(u);
                         return origFetch.apply(this, arguments);
                     };
                 }
 
                 const origOpen = XMLHttpRequest.prototype.open;
                 XMLHttpRequest.prototype.open = function(method, url) {
-                    reportIfStream(url);
+                    inspectCandidate(url);
                     return origOpen.apply(this, arguments);
                 };
+
+                const srcDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+                if (srcDesc && srcDesc.set) {
+                    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+                        get: srcDesc.get,
+                        set: function(val) {
+                            inspectCandidate(val);
+                            return srcDesc.set.call(this, val);
+                        },
+                        configurable: true
+                    });
+                }
             })();
             """
             let startScript = WKUserScript(source: snifferScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
@@ -244,7 +289,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         let mainFrameScript = WKUserScript(source: isolatePlayerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         userContentController.addUserScript(mainFrameScript)
 
-        // 2. Автозапуск, извлечение <video src> и сохранение прогресса
+        // 2. Автозапуск, извлечение потока из <video> и performance entries, сохранение прогресса
         let snifferFlagJS = enableStreamSniffer ? "true" : "false"
         let domScriptSource = """
         (function() {
@@ -274,6 +319,19 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
             let autoPlayed = false;
             const startSec = \(Int(startTimeSeconds));
 
+            function scanPerformanceForHLS() {
+                if (!enableSniff || !window.performance || !performance.getEntriesByType || !window.__kpSendStream) return;
+                const entries = performance.getEntriesByType('resource');
+                for (let i = entries.length - 1; i >= 0; i--) {
+                    const name = entries[i].name || '';
+                    const low = name.toLowerCase();
+                    if (low.includes('.m3u8') || low.includes('m3u8') || low.includes('manifest') || low.includes('/hls/')) {
+                        window.__kpSendStream(name, 0);
+                        return;
+                    }
+                }
+            }
+
             function tryStartAndHook() {
                 adSelectors.forEach(sel => {
                     document.querySelectorAll(sel).forEach(el => { el.style.display = 'none'; });
@@ -290,19 +348,28 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 }
 
                 const v = document.querySelector('video');
-                if (!v) return;
+                if (!v) {
+                    scanPerformanceForHLS();
+                    return;
+                }
 
                 v.setAttribute('playsinline', '');
                 v.setAttribute('webkit-playsinline', '');
 
-                if (enableSniff && !v.dataset.kpNotified) {
-                    const src = v.currentSrc || v.src || '';
-                    if (src && !src.startsWith('blob:') && (src.includes('.m3u8') || src.includes('.mp4'))) {
-                        v.dataset.kpNotified = '1';
-                        window.webkit.messageHandlers.directStream.postMessage({
-                            url: src,
-                            referer: window.location.href
-                        });
+                if (enableSniff && window.__kpSendStream) {
+                    const sourceEl = v.querySelector('source');
+                    const src = v.currentSrc || v.src || (sourceEl ? sourceEl.src : '') || '';
+                    const low = src.toLowerCase();
+
+                    if (src && low.startsWith('http') && !low.startsWith('blob:')) {
+                        // Если длительность больше 5 минут (300 сек) — это точно сама серия, даже если в URL нет .m3u8
+                        const isLongVideo = (v.duration && isFinite(v.duration) && v.duration > 300);
+                        const looksLikeStream = low.includes('.m3u8') || low.includes('m3u8') || low.includes('.mp4') || low.includes('/hls/') || low.includes('manifest');
+                        if (isLongVideo || looksLikeStream) {
+                            window.__kpSendStream(src, 0);
+                        }
+                    } else {
+                        scanPerformanceForHLS();
                     }
                 }
 
@@ -409,11 +476,11 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler {
-        let onDirectStreamFound: ((URL, String?) -> Void)?
+        let onDirectStreamFound: ((URL, [String: String]) -> Void)?
         let onProgress: (Double, Double) -> Void
         var lastSeekCommandId: UUID?
 
-        init(onDirectStreamFound: ((URL, String?) -> Void)?, onProgress: @escaping (Double, Double) -> Void) {
+        init(onDirectStreamFound: ((URL, [String: String]) -> Void)?, onProgress: @escaping (Double, Double) -> Void) {
             self.onDirectStreamFound = onDirectStreamFound
             self.onProgress = onProgress
         }
@@ -429,17 +496,23 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "directStream" {
-                if let dict = message.body as? [String: String],
-                   let urlStr = dict["url"],
+                if let dict = message.body as? [String: Any],
+                   let urlStr = dict["url"] as? String,
                    let streamURL = URL(string: urlStr) {
-                    let ref = dict["referer"]
-                    DispatchQueue.main.async {
-                        self.onDirectStreamFound?(streamURL, ref)
+                    var hdrs: [String: String] = [
+                        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+                    ]
+                    if let ref = dict["referer"] as? String, !ref.isEmpty {
+                        hdrs["Referer"] = ref
                     }
-                } else if let urlStr = message.body as? String,
-                          let streamURL = URL(string: urlStr) {
+                    if let orig = dict["origin"] as? String, !orig.isEmpty, orig != "null" {
+                        hdrs["Origin"] = orig
+                    }
+                    if let cookie = dict["cookie"] as? String, !cookie.isEmpty {
+                        hdrs["Cookie"] = cookie
+                    }
                     DispatchQueue.main.async {
-                        self.onDirectStreamFound?(streamURL, nil)
+                        self.onDirectStreamFound?(streamURL, hdrs)
                     }
                 }
                 return

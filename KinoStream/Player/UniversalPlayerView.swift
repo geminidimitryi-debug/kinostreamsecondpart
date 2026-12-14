@@ -184,7 +184,7 @@ struct UniversalPlayerView: View {
                             failedInterceptedURLs.insert(directURL.absoluteString)
                             interceptedStreamURL = nil
                             interceptedStreamHeaders = nil
-                            showTemporaryBanner("Поток защищён, открываем веб-плеер")
+                            showTemporaryBanner("Поток защищён сайтом, открываем веб-плеер")
                         }
                     },
                     onSwitchVoiceover: { switchVoiceover(to: $0) },
@@ -203,8 +203,8 @@ struct UniversalPlayerView: View {
                         enableStreamSniffer: true,
                         startTimeSeconds: currentSeconds,
                         seekCommand: seekCommand,
-                        onDirectStreamFound: { streamURL, referer in
-                            acceptInterceptedStream(streamURL, referer: referer)
+                        onDirectStreamFound: { streamURL, headers in
+                            acceptInterceptedStream(streamURL, headers: headers)
                         }
                     ) { current, duration in
                         handleProgressUpdate(current: current, duration: duration)
@@ -221,8 +221,8 @@ struct UniversalPlayerView: View {
                         enableStreamSniffer: isCustomOverrideSite,
                         startTimeSeconds: currentSeconds,
                         seekCommand: seekCommand,
-                        onDirectStreamFound: { streamURL, referer in
-                            acceptInterceptedStream(streamURL, referer: referer)
+                        onDirectStreamFound: { streamURL, headers in
+                            acceptInterceptedStream(streamURL, headers: headers)
                         }
                     ) { current, duration in
                         handleProgressUpdate(current: current, duration: duration)
@@ -310,18 +310,11 @@ struct UniversalPlayerView: View {
         }
     }
 
-    private func acceptInterceptedStream(_ streamURL: URL, referer: String?) {
+    private func acceptInterceptedStream(_ streamURL: URL, headers: [String: String]) {
         guard !failedInterceptedURLs.contains(streamURL.absoluteString),
               interceptedStreamURL == nil else { return }
 
-        var hdrs: [String: String] = [
-            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-        ]
-        if let referer, !referer.isEmpty {
-            hdrs["Referer"] = referer
-        }
-
-        interceptedStreamHeaders = hdrs
+        interceptedStreamHeaders = headers
         interceptedStreamURL = streamURL
     }
 
