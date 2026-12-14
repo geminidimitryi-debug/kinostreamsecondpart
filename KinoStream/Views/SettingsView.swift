@@ -7,7 +7,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                // MARK: - Источники (VK, RuTube, Аниме и Бесстыжие)
+                // MARK: - Источники (VK, RuTube, Аниме, Бесстыжие и Декстер)
                 Section {
                     Picker("Источник по умолчанию", selection: $settings.defaultSource) {
                         ForEach(MediaSourcePreference.allCases) { pref in
@@ -29,10 +29,15 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .foregroundStyle(.white)
+
+                    TextField("Сайт для «Декстера» ({season}, {episode})", text: $settings.dexterSiteTemplate)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(.white)
                 } header: {
                     Text("Источники видео")
                 } footer: {
-                    Text("Аниме в озвучке AniLibria работает сразу в нативном плеере без токенов. Для «Бесстыжих» вставьте ссылку на сайт с {season} и {episode} — например: https://site.ru/season-{season}/episode-{episode}")
+                    Text("Для «Бесстыжих» и «Декстера» вставьте шаблон ссылки с {season} и {episode}, например: https://site.ru/{season}-sezon-{episode}-seriya")
                 }
                 .listRowBackground(KPTheme.surface)
 

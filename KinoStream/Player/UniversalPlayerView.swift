@@ -25,6 +25,11 @@ struct UniversalPlayerView: View {
     @State private var selectedVideoIndex = 0
     @State private var resolveNonce = UUID()
 
+    // Перехваченный поток со стороннего сайта (Бесстыжие, Декстер и др.)
+    @State private var interceptedStreamURL: URL? = nil
+    @State private var interceptedStreamHeaders: [String: String]? = nil
+    @State private var failedInterceptedURLs: Set<String> = []
+
     @State private var showModerationSheet = false
     @State private var seekCommand: SeekCommand?
     @State private var introSkipped = false
@@ -79,11 +84,15 @@ struct UniversalPlayerView: View {
         resolvedVideos.indices.contains(selectedVideoIndex) ? resolvedVideos[selectedVideoIndex] : nil
     }
 
-    /// Нативный Apple-плеер используем ТОЛЬКО для гарантированно открытых HLS/MP4 потоков (AniLibria, прямые ссылки)
+    private var isCustomOverrideSite: Bool {
+        activeCustomLink != nil || (activeVideo?.id.hasPrefix("override_") == true)
+    }
+
     private var resolvedDirectURL: URL? {
         if let custom = activeCustomLink, custom.isDirect { return custom.url }
         if currentIsDirectStream { return currentStreamURL }
-        return activeVideo?.directStreamURL
+        if let direct = activeVideo?.directStreamURL { return direct }
+        return interceptedStreamURL
     }
 
     private var subtitle: String {
@@ -169,6 +178,15 @@ struct UniversalPlayerView: View {
                     availableVoiceovers: currentEpisodeVoiceovers,
                     currentVoiceoverName: currentVoiceoverName,
                     hasNextEpisode: nextEpisodeTarget != nil,
+                    headers: (directURL == interceptedStreamURL) ? interceptedStreamHeaders : nil,
+                    onPlaybackFailed: {
+                        if directURL == interceptedStreamURL {
+                            failedInterceptedURLs.insert(directURL.absoluteString)
+                            interceptedStreamURL = nil
+                            interceptedStreamHeaders = nil
+                            showTemporaryBanner("Поток защищён, открываем веб-плеер")
+                        }
+                    },
                     onSwitchVoiceover: { switchVoiceover(to: $0) },
                     onNextEpisode: { if let next = nextEpisodeTarget { goToNextEpisode(next) } },
                     onDismiss: { dismiss() }
@@ -180,8 +198,14 @@ struct UniversalPlayerView: View {
                     compactControlBar
                     AdBlockWebPlayerView(
                         url: custom.url,
+                        season: currentSeason,
+                        episode: currentEpisode,
+                        enableStreamSniffer: true,
                         startTimeSeconds: currentSeconds,
-                        seekCommand: seekCommand
+                        seekCommand: seekCommand,
+                        onDirectStreamFound: { streamURL, referer in
+                            acceptInterceptedStream(streamURL, referer: referer)
+                        }
                     ) { current, duration in
                         handleProgressUpdate(current: current, duration: duration)
                     }
@@ -192,8 +216,14 @@ struct UniversalPlayerView: View {
                     compactControlBar
                     AdBlockWebPlayerView(
                         url: video.embedURL,
+                        season: currentSeason,
+                        episode: currentEpisode,
+                        enableStreamSniffer: isCustomOverrideSite,
                         startTimeSeconds: currentSeconds,
-                        seekCommand: seekCommand
+                        seekCommand: seekCommand,
+                        onDirectStreamFound: { streamURL, referer in
+                            acceptInterceptedStream(streamURL, referer: referer)
+                        }
                     ) { current, duration in
                         handleProgressUpdate(current: current, duration: duration)
                     }
@@ -203,7 +233,6 @@ struct UniversalPlayerView: View {
                 notFoundPlaceholder
             }
 
-            // Уведомления и кнопки пропуска заставки / следующей серии
             VStack {
                 if let banner = statusBannerText {
                     Text(banner)
@@ -279,6 +308,21 @@ struct UniversalPlayerView: View {
                 autoNextCountdown = count - 1
             }
         }
+    }
+
+    private func acceptInterceptedStream(_ streamURL: URL, referer: String?) {
+        guard !failedInterceptedURLs.contains(streamURL.absoluteString),
+              interceptedStreamURL == nil else { return }
+
+        var hdrs: [String: String] = [
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        ]
+        if let referer, !referer.isEmpty {
+            hdrs["Referer"] = referer
+        }
+
+        interceptedStreamHeaders = hdrs
+        interceptedStreamURL = streamURL
     }
 
     private var compactControlBar: some View {
@@ -455,6 +499,8 @@ struct UniversalPlayerView: View {
         rule.customURLString = rawURL
         rule.updatedAt = .now
         try? modelContext.save()
+        interceptedStreamURL = nil
+        interceptedStreamHeaders = nil
         if rawURL == nil {
             resolveNonce = UUID()
             showTemporaryBanner("Ручная ссылка сброшена")
@@ -465,7 +511,9 @@ struct UniversalPlayerView: View {
 
     @MainActor
     private func resolveAutomatically() async {
-        // Если карточка уже пришла с прямым embed URL (например, из каталога RuTube Movies)
+        interceptedStreamURL = nil
+        interceptedStreamHeaders = nil
+
         if request.media.normalizedKey.hasPrefix("rtmovie_"),
            !request.media.isSeries,
            activeCustomLink == nil {
@@ -549,6 +597,8 @@ struct UniversalPlayerView: View {
         introSkipped = false
         totalDuration = 0
         currentSeconds = 0
+        interceptedStreamURL = nil
+        interceptedStreamHeaders = nil
 
         currentSeason = target.season
         currentEpisode = target.episode.id
@@ -561,6 +611,8 @@ struct UniversalPlayerView: View {
 
     private func switchVoiceover(to option: VoiceoverStreamOption) {
         guard option.name != currentVoiceoverName else { return }
+        interceptedStreamURL = nil
+        interceptedStreamHeaders = nil
         currentVoiceoverName = option.name
         currentStreamURL = option.streamURL
         currentIsDirectStream = option.isDirectStream

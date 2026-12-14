@@ -17,6 +17,7 @@ final class PlayerSettings {
         static let vkAccessToken = "kp_vkAccessToken"
         static let kodikApiToken = "kp_kodikApiToken"
         static let shamelessSiteTemplate = "kp_shamelessSiteTemplate"
+        static let dexterSiteTemplate = "kp_dexterSiteTemplate"
         static let defaultSourceRaw = "kp_defaultSourceRaw"
         static let githubRepo = "kp_githubRepo"
         static let githubToken = "kp_githubToken"
@@ -54,6 +55,9 @@ final class PlayerSettings {
     }
     var shamelessSiteTemplate: String {
         didSet { UserDefaults.standard.set(shamelessSiteTemplate, forKey: Keys.shamelessSiteTemplate) }
+    }
+    var dexterSiteTemplate: String {
+        didSet { UserDefaults.standard.set(dexterSiteTemplate, forKey: Keys.dexterSiteTemplate) }
     }
     var defaultSourceRaw: String {
         didSet { UserDefaults.standard.set(defaultSourceRaw, forKey: Keys.defaultSourceRaw) }
@@ -104,6 +108,7 @@ final class PlayerSettings {
         self.vkAccessToken = defaults.string(forKey: Keys.vkAccessToken) ?? ""
         self.kodikApiToken = defaults.string(forKey: Keys.kodikApiToken) ?? ""
         self.shamelessSiteTemplate = defaults.string(forKey: Keys.shamelessSiteTemplate) ?? ""
+        self.dexterSiteTemplate = defaults.string(forKey: Keys.dexterSiteTemplate) ?? ""
         self.defaultSourceRaw = defaults.string(forKey: Keys.defaultSourceRaw) ?? "auto"
         self.githubRepo = defaults.string(forKey: Keys.githubRepo) ?? ""
         self.githubToken = defaults.string(forKey: Keys.githubToken) ?? ""

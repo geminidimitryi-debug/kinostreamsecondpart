@@ -3,9 +3,12 @@ import WebKit
 
 struct AdBlockWebPlayerView: UIViewRepresentable {
     let url: URL
+    var season: Int = 1
+    var episode: Int = 1
+    var enableStreamSniffer: Bool = false
     let startTimeSeconds: Double
     let seekCommand: SeekCommand?
-    var onDirectStreamFound: ((URL) -> Void)? = nil
+    var onDirectStreamFound: ((URL, String?) -> Void)? = nil
     let onProgress: (Double, Double) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -19,17 +22,82 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
 
+        let hostLower = (url.host ?? "").lowercased()
+        let isStandardHost = hostLower.contains("rutube.ru") || hostLower.contains("vk.com") || hostLower.contains("vkvideo.ru")
+        if !isStandardHost {
+            config.websiteDataStore = .nonPersistent()
+        }
+
         let userContentController = WKUserContentController()
         let weakHandler = WeakScriptMessageHandler(delegate: context.coordinator)
         userContentController.add(weakHandler, name: "videoProgress")
         userContentController.add(weakHandler, name: "directStream")
 
-        // 1. Поиск и разворот плеера на весь экран (включая ленивые iframe ниже постера)
+        // 0. Перехватчик .m3u8 / .mp4 для сторонних сайтов (Бесстыжие, Декстер и др.)
+        if enableStreamSniffer {
+            let snifferScript = """
+            (function() {
+                if (window.__kpSnifferInstalled) return;
+                window.__kpSnifferInstalled = true;
+                let sent = false;
+
+                function isAdStream(u) {
+                    const low = u.toLowerCase();
+                    const bad = ['doubleclick', 'googlesyndication', 'yandex', 'preroll', 'vast', 'banner', '/ads/', 'adserver', 'promo'];
+                    return bad.some(k => low.includes(k));
+                }
+
+                function reportIfStream(rawUrl) {
+                    if (sent || !rawUrl || typeof rawUrl !== 'string') return;
+                    const lower = rawUrl.toLowerCase();
+                    if (lower.startsWith('blob:') || isAdStream(lower)) return;
+                    const isHLS = lower.includes('.m3u8');
+                    const isMP4 = lower.includes('.mp4') && !lower.includes('preview') && !lower.includes('thumb');
+                    if (!isHLS && !isMP4) return;
+
+                    try {
+                        const abs = new URL(rawUrl, window.location.href).href;
+                        const ref = window.location.href;
+                        sent = true;
+                        // Пауза 900мс: если родительская страница перезагрузит iframe на нужную серию,
+                        // старый таймер отменится, и в плеер пойдёт поток именно выбранной серии.
+                        setTimeout(() => {
+                            window.webkit.messageHandlers.directStream.postMessage({
+                                url: abs,
+                                referer: ref
+                            });
+                        }, 900);
+                    } catch (e) {}
+                }
+
+                const origFetch = window.fetch;
+                if (origFetch) {
+                    window.fetch = function(input, init) {
+                        const u = (typeof input === 'string') ? input : (input && input.url);
+                        reportIfStream(u);
+                        return origFetch.apply(this, arguments);
+                    };
+                }
+
+                const origOpen = XMLHttpRequest.prototype.open;
+                XMLHttpRequest.prototype.open = function(method, url) {
+                    reportIfStream(url);
+                    return origOpen.apply(this, arguments);
+                };
+            })();
+            """
+            let startScript = WKUserScript(source: snifferScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+            userContentController.addUserScript(startScript)
+        }
+
+        // 1. Поиск плеера, синхронизация сезона/серии в iframe-балансере и разворот на весь экран
         let isolatePlayerScript = """
         (function() {
             if (window.top !== window.self) return;
 
             let isolated = false;
+            const targetSeason = \(season);
+            const targetEpisode = \(episode);
             const host = (window.location.hostname || '').toLowerCase();
             if (host.includes('rutube.ru') && window.location.pathname.includes('/play/embed/')) return;
             if (host.includes('vk.com') && window.location.pathname.includes('video_ext.php')) return;
@@ -52,10 +120,40 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 });
             }
 
+            function syncBalancerIframe(frame) {
+                if (!frame || frame.tagName !== 'IFRAME' || frame.dataset.kpSeasonSynced) return;
+                const rawSrc = frame.getAttribute('src') || '';
+                if (!rawSrc || rawSrc === 'about:blank') return;
+
+                try {
+                    const u = new URL(rawSrc, window.location.href);
+                    const h = u.hostname.toLowerCase();
+                    const knownBalancers = [
+                        'kodik', 'alloha', 'collaps', 'videocdn', 'hdvb', 'bazon',
+                        'voidboost', 'ashdi', 'ustore', 'kinobox', 'cdnmovies',
+                        'flcksbr', 'cdn', 'player', 'embed'
+                    ];
+                    const hasSeasonParam = u.searchParams.has('season') || u.searchParams.has('episode');
+                    const isBalancer = hasSeasonParam || knownBalancers.some(k => h.includes(k));
+
+                    if (isBalancer) {
+                        const curS = u.searchParams.get('season');
+                        const curE = u.searchParams.get('episode');
+                        if (curS !== String(targetSeason) || curE !== String(targetEpisode)) {
+                            u.searchParams.set('season', String(targetSeason));
+                            u.searchParams.set('episode', String(targetEpisode));
+                            frame.dataset.kpSeasonSynced = '1';
+                            frame.setAttribute('src', u.toString());
+                            return;
+                        }
+                    }
+                    frame.dataset.kpSeasonSynced = '1';
+                } catch (e) {}
+            }
+
             function findMainPlayer() {
                 wakeLazyFrames();
 
-                // 1. Ищем iframe плеера по всему документу (даже если он ниже по странице)
                 const iframes = Array.from(document.querySelectorAll('iframe')).filter(f => {
                     if (isAdFrame(f)) return false;
                     const src = (f.getAttribute('src') || '').toLowerCase();
@@ -69,7 +167,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                         const rect = f.getBoundingClientRect();
                         const src = (f.getAttribute('src') || '').toLowerCase();
                         let s = rect.width * rect.height;
-                        if (src.includes('player') || src.includes('embed') || src.includes('video') || src.includes('cdn') || src.includes('kodik') || src.includes('alloha') || src.includes('bazon')) {
+                        if (src.includes('player') || src.includes('embed') || src.includes('video') || src.includes('cdn') || src.includes('kodik') || src.includes('alloha') || src.includes('collaps') || src.includes('bazon')) {
                             s += 500000;
                         }
                         if (s > bestScore) {
@@ -80,7 +178,6 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                     return best;
                 }
 
-                // 2. Ищем контейнер JS-плеера (PlayerJS, VideoJS и т.п.)
                 const playerBox = document.querySelector('#player, #oframeplayer, .player-box, .video-player, .video-js, [id*="player"] video');
                 if (playerBox) {
                     return playerBox.tagName === 'VIDEO' ? (playerBox.parentElement || playerBox) : playerBox;
@@ -98,6 +195,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 if (!target) return;
 
                 isolated = true;
+                syncBalancerIframe(target);
                 target.scrollIntoView({ behavior: 'instant', block: 'center' });
 
                 let curr = target;
@@ -139,16 +237,18 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 target.setAttribute('data-kp-player', '1');
             }
 
-            setInterval(isolateNow, 600);
+            setInterval(isolateNow, 350);
         })();
         """
 
         let mainFrameScript = WKUserScript(source: isolatePlayerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         userContentController.addUserScript(mainFrameScript)
 
-        // 2. Автозапуск и сохранение прогресса
+        // 2. Автозапуск, извлечение <video src> и сохранение прогресса
+        let snifferFlagJS = enableStreamSniffer ? "true" : "false"
         let domScriptSource = """
         (function() {
+            const enableSniff = \(snifferFlagJS);
             const style = document.createElement('style');
             style.textContent = `
                 a[href*="rutube.ru"],
@@ -195,6 +295,17 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 v.setAttribute('playsinline', '');
                 v.setAttribute('webkit-playsinline', '');
 
+                if (enableSniff && !v.dataset.kpNotified) {
+                    const src = v.currentSrc || v.src || '';
+                    if (src && !src.startsWith('blob:') && (src.includes('.m3u8') || src.includes('.mp4'))) {
+                        v.dataset.kpNotified = '1';
+                        window.webkit.messageHandlers.directStream.postMessage({
+                            url: src,
+                            referer: window.location.href
+                        });
+                    }
+                }
+
                 if (!autoPlayed && v.paused) {
                     const p = v.play();
                     if (p && p.then) {
@@ -229,7 +340,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
                 });
             }
 
-            setInterval(tryStartAndHook, 700);
+            setInterval(tryStartAndHook, 600);
         })();
         """
 
@@ -242,7 +353,6 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         webView.backgroundColor = .black
         webView.isOpaque = false
         webView.scrollView.backgroundColor = .black
-        // Скролл оставляем включённым, чтобы прогружались ленивые плееры ниже по странице
         webView.scrollView.isScrollEnabled = true
 
         let adBlockJSON = """
@@ -299,11 +409,11 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler {
-        let onDirectStreamFound: ((URL) -> Void)?
+        let onDirectStreamFound: ((URL, String?) -> Void)?
         let onProgress: (Double, Double) -> Void
         var lastSeekCommandId: UUID?
 
-        init(onDirectStreamFound: ((URL) -> Void)?, onProgress: @escaping (Double, Double) -> Void) {
+        init(onDirectStreamFound: ((URL, String?) -> Void)?, onProgress: @escaping (Double, Double) -> Void) {
             self.onDirectStreamFound = onDirectStreamFound
             self.onProgress = onProgress
         }
@@ -318,11 +428,19 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            if message.name == "directStream",
-               let urlStr = message.body as? String,
-               let streamURL = URL(string: urlStr) {
-                DispatchQueue.main.async {
-                    self.onDirectStreamFound?(streamURL)
+            if message.name == "directStream" {
+                if let dict = message.body as? [String: String],
+                   let urlStr = dict["url"],
+                   let streamURL = URL(string: urlStr) {
+                    let ref = dict["referer"]
+                    DispatchQueue.main.async {
+                        self.onDirectStreamFound?(streamURL, ref)
+                    }
+                } else if let urlStr = message.body as? String,
+                          let streamURL = URL(string: urlStr) {
+                    DispatchQueue.main.async {
+                        self.onDirectStreamFound?(streamURL, nil)
+                    }
                 }
                 return
             }
