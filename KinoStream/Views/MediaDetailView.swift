@@ -152,7 +152,8 @@ struct MediaDetailView: View {
                         .foregroundStyle(KPTheme.textSecondary)
                 }
                 .padding(14)
-                .kpGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(KPTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
     }
@@ -203,7 +204,7 @@ struct MediaDetailView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 30, height: 30)
-                        .kpGlass(in: Circle())
+                        .background(.ultraThinMaterial, in: Circle())
 
                     if let saved, saved.progress > 0 {
                         VStack {
@@ -238,7 +239,8 @@ struct MediaDetailView: View {
                 Spacer(minLength: 0)
             }
             .padding(10)
-            .kpGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(KPTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
     }

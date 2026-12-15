@@ -114,18 +114,3 @@ extension View {
         }
     }
 }
-
-/// Фон строки списка в стеклянном стиле.
-struct KPGlassRowBackground: View {
-    var cornerRadius: CGFloat = 12
-
-    var body: some View {
-        if #available(iOS 26.0, *) {
-            Color.clear
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        } else {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(.ultraThinMaterial)
-        }
-    }
-}

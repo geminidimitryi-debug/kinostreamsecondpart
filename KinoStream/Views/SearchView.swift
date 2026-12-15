@@ -76,7 +76,8 @@ struct SearchView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .kpGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(KPTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: - Экран до ввода: История поиска + Быстрые подсказки
@@ -136,7 +137,8 @@ struct SearchView: View {
                                 }
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
-                                .kpGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(KPTheme.surface)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                         }
                     }
@@ -160,7 +162,8 @@ struct SearchView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 10)
-                                    .kpGlass(in: Capsule())
+                                    .background(KPTheme.surface)
+                                    .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -287,7 +290,8 @@ struct SearchView: View {
                 .foregroundStyle(KPTheme.textSecondary.opacity(0.6))
         }
         .padding(10)
-        .kpGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(KPTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     @ViewBuilder

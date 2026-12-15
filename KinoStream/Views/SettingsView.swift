@@ -39,7 +39,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("Для «Бесстыжих» и «Декстера» вставьте шаблон ссылки с {season} и {episode}, например: https://site.ru/{season}-sezon-{episode}-seriya")
                 }
-                .listRowBackground(KPGlassRowBackground())
+                .listRowBackground(KPTheme.surface)
 
                 // MARK: - Заставки
                 Section {
@@ -76,7 +76,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Заставки (Интро)")
                 }
-                .listRowBackground(KPGlassRowBackground())
+                .listRowBackground(KPTheme.surface)
 
                 // MARK: - Концовки и следующая серия
                 Section {
@@ -113,7 +113,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Концовки и следующая серия")
                 }
-                .listRowBackground(KPGlassRowBackground())
+                .listRowBackground(KPTheme.surface)
 
                 // MARK: - Каталог без VPN (Кинопоиск и TMDB)
                 Section {
@@ -146,7 +146,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("Бесплатный ключ с kinopoiskapiunofficial.tech открывает все русские и зарубежные фильмы, сериалы и чёткие обложки без VPN.")
                 }
-                .listRowBackground(KPGlassRowBackground())
+                .listRowBackground(KPTheme.surface)
             }
             .scrollContentBackground(.hidden)
             .background(KPTheme.background)

@@ -69,12 +69,8 @@ struct MyLibraryView: View {
                                 }
                                 .buttonStyle(.plain)
                             }
-                            .padding(.vertical, 10)
-                            .padding(.horizontal, 10)
-                            .kpGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                            .padding(.vertical, 4)
+                            .listRowBackground(KPTheme.background)
                         }
                         .onDelete(perform: deleteItems)
                     }

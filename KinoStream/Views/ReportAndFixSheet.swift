@@ -104,7 +104,7 @@ struct ReportAndFixSheet: View {
                         Label("Скрыть это видео и включить следующее", systemImage: "eye.slash.fill")
                     }
                 }
-                .listRowBackground(KPGlassRowBackground())
+                .listRowBackground(KPTheme.surface)
             }
 
             Section {
@@ -121,7 +121,7 @@ struct ReportAndFixSheet: View {
             } footer: {
                 Text("Выбор запомнится для всего сериала «\(media.title)». Чтобы работал VK Видео, укажите VK-токен в Настройках.")
             }
-            .listRowBackground(KPGlassRowBackground())
+            .listRowBackground(KPTheme.surface)
 
             Section {
                 TextField("Ссылка VK, RuTube или .m3u8/.mp4", text: $customURLInput)
@@ -153,7 +153,7 @@ struct ReportAndFixSheet: View {
             } footer: {
                 Text("Можно вставить обычную ссылку из VK Видео (vkvideo.ru/video...) или RuTube — приложение само откроет её в плеере и запомнит.")
             }
-            .listRowBackground(KPGlassRowBackground())
+            .listRowBackground(KPTheme.surface)
         }
         .scrollContentBackground(.hidden)
     }
@@ -179,14 +179,14 @@ struct ReportAndFixSheet: View {
                     }
                 }
             }
-            .listRowBackground(KPGlassRowBackground())
+            .listRowBackground(KPTheme.surface)
 
             Section("Комментарий (необязательно)") {
                 TextField("Например: открылись русские Бесстыжие вместо США", text: $commentText, axis: .vertical)
                     .lineLimit(2...4)
                     .foregroundStyle(.white)
             }
-            .listRowBackground(KPGlassRowBackground())
+            .listRowBackground(KPTheme.surface)
 
             Section {
                 Button {
@@ -212,7 +212,7 @@ struct ReportAndFixSheet: View {
                     Text(msg)
                         .font(.caption)
                         .foregroundStyle(isError ? .red : .green)
-                        .listRowBackground(KPGlassRowBackground())
+                        .listRowBackground(KPTheme.surface)
                 }
             }
         }
