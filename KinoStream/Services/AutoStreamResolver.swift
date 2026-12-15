@@ -30,7 +30,9 @@ enum AutoStreamResolver {
         "стрим", "stream", "прохождение", "геймплей", "gameplay", "летсплей", "letsplay",
         "майнкрафт", "minecraft", "роблокс", "roblox", "гта", "gta", "rp", "рп",
         "озвучка манги", "манга", "manga", "комикс", "аудиокнига", "фанфик", "пародия",
-        "все серии", "весь сезон", "полностью сезон", "подряд", "марафон", "сборник"
+        "все серии", "весь сезон", "полностью сезон", "подряд", "марафон", "сборник",
+        "badcomedian", "деконструкция", "стоит ли смотреть", "анализ фильма",
+        "киноклуб", "кинореверсы"
     ]
 
     private static let foreignRemakeMarkers: [String] = [
@@ -60,7 +62,7 @@ enum AutoStreamResolver {
         options: [.caseInsensitive]
     )
     private static let episodeBeforeRegex = try? NSRegularExpression(
-        pattern: #"(?<!\d)0*(\d{1,4})\s*(?:сери(?:я|и|ю|й)|сер\.?|эпизод(?:а|е|ов)?|эп\.?|episode|ep\.?)(?![a-zа-яё0-9])"#,
+        pattern: #"(?<!\d)0*(\d{1,4})\s*[-–—]?\s*(?:сери(?:я|и|ю|й)|сер\.?|эпизод(?:а|е|ов)?|эп\.?|episode|ep\.?)(?![a-zа-яё0-9])"#,
         options: [.caseInsensitive]
     )
     private static let episodeAfterRegex = try? NSRegularExpression(
@@ -274,6 +276,19 @@ enum AutoStreamResolver {
             )
         }
 
+        let userDexterTemplate = PlayerSettings.shared.dexterSiteTemplate
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !userDexterTemplate.isEmpty,
+           (combinedTitle.contains("декстер") || combinedTitle.contains("dexter")) {
+            return await buildOverrideVideo(
+                siteName: "Сайт Декстер",
+                template: userDexterTemplate,
+                title: title,
+                season: season,
+                episode: episode
+            )
+        }
+
         for rule in SourcesConfig.titleSiteOverrides {
             let cleanTemplate = rule.urlTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanTemplate.isEmpty else { continue }
@@ -451,8 +466,15 @@ enum AutoStreamResolver {
                     if season == 1 && mentionedYears.allSatisfy({ $0 > expYear + 2 }) { continue }
                     if mentionedYears.contains(where: { abs($0 - expYear) <= 1 }) { yearBonus = 25 }
                 } else {
-                    if !mentionedYears.contains(where: { abs($0 - expYear) <= 1 }) { continue }
-                    yearBonus = 30
+                    if mentionedYears.contains(expYear) {
+                        yearBonus = 30
+                    } else if mentionedYears.contains(where: { abs($0 - expYear) == 1 }) {
+                        // Соседний год тоже допустим (премьера/производство), но точный год важнее:
+                        // так «Остров (2006)» не перебивается американским «Остров (2005)».
+                        yearBonus = 15
+                    } else {
+                        continue
+                    }
                 }
             }
 
@@ -525,10 +547,29 @@ enum AutoStreamResolver {
         let expectedTokens = significantTokens(from: expectedNorm)
         guard !expectedTokens.isEmpty else { return (false, 0) }
 
+        // Чем больше в названии ролика посторонних слов (другое кино, обзоры, описания),
+        // тем ниже он в выдаче: «Война (фильм, 2002)» должна быть выше «Война Харта (фильм, 2002)».
+        let expectedAllTokens = Set(tokenize(expectedNorm))
+        let extraWordCount = videoTokens.filter { token in
+            if stopWords.contains(token) { return false }
+            if token.count == 4, let year = Int(token), (1900...2099).contains(year) { return false }
+            if expectedAllTokens.contains(token) { return false }
+            if expectedTokens.contains(where: { expectedWord in
+                if expectedWord.count >= 5 && token.count >= 5 {
+                    let stemLen = max(4, expectedWord.count - 2)
+                    let stem = String(expectedWord.prefix(stemLen))
+                    return token.hasPrefix(stem) && abs(token.count - expectedWord.count) <= 2
+                }
+                return false
+            }) { return false }
+            return true
+        }.count
+        let extraPenalty = min(36, extraWordCount * 6)
+
         let videoJoined = " " + videoTokens.joined(separator: " ") + " "
         let expectedJoined = " " + tokenize(expectedNorm).joined(separator: " ") + " "
         if videoJoined.contains(expectedJoined) {
-            return (true, 80 + expectedTokens.count * 10)
+            return (true, max(25, 80 + expectedTokens.count * 10 - extraPenalty))
         }
 
         var matchedCount = 0
@@ -552,7 +593,7 @@ enum AutoStreamResolver {
             : Int(ceil(Double(expectedTokens.count) * 0.8))
 
         guard matchedCount >= requiredCount else { return (false, 0) }
-        return (true, 40 + matchedCount * 15)
+        return (true, max(25, 40 + matchedCount * 15 - extraPenalty))
     }
 
     private static func extractYears(from text: String) -> [Int] {
@@ -674,6 +715,8 @@ enum AutoStreamResolver {
         }
 
         var checkReq = URLRequest(url: m3u8URL)
+        checkReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        checkReq.setValue("https://rutube.ru/", forHTTPHeaderField: "Referer")
         checkReq.timeoutInterval = 5
         guard let (m3u8Data, response) = try? await URLSession.shared.data(for: checkReq),
               let http = response as? HTTPURLResponse,

@@ -30,6 +30,13 @@ struct UniversalPlayerView: View {
     @State private var interceptedStreamHeaders: [String: String]? = nil
     @State private var failedInterceptedURLs: Set<String> = []
 
+    // Прямой поток, найденный заранее по ссылке (VK, RuTube, страница сайта-источника),
+    // чтобы открыть видео сразу во встроенном AVPlayer, а не на чужом сайте.
+    @State private var preResolvedStream: ResolvedStreamLink? = nil
+    @State private var preResolvedStreamKey: String? = nil
+    @State private var resolvedLinkAttempt: String? = nil
+    @State private var failedPreResolvedURLs: Set<String> = []
+
     @State private var showModerationSheet = false
     @State private var seekCommand: SeekCommand?
     @State private var introSkipped = false
@@ -88,11 +95,56 @@ struct UniversalPlayerView: View {
         activeCustomLink != nil || (activeVideo?.id.hasPrefix("override_") == true)
     }
 
+    /// Ссылка, которую нужно превратить в прямой поток до показа веб-плеера:
+    /// ручная ссылка (не .m3u8/.mp4) или сайт-оверрайд для конкретного тайтла.
+    private var externalLinkToResolve: URL? {
+        if let custom = activeCustomLink {
+            return custom.isDirect ? nil : custom.url
+        }
+        if let video = activeVideo, video.id.hasPrefix("override_"), video.directStreamURL == nil {
+            return video.embedURL
+        }
+        return nil
+    }
+
+    private var externalLinkKey: String {
+        guard let url = externalLinkToResolve else { return "none" }
+        return "\(url.absoluteString)|s\(currentSeason)e\(currentEpisode)|\(resolveNonce.uuidString)"
+    }
+
+    private var needsExternalLinkResolution: Bool {
+        externalLinkToResolve != nil && resolvedLinkAttempt != externalLinkKey
+    }
+
     private var resolvedDirectURL: URL? {
-        if let custom = activeCustomLink, custom.isDirect { return custom.url }
+        // Ручная ссылка важнее автоматически найденного источника (даже если у серии есть прямой HLS).
+        if let custom = activeCustomLink {
+            if custom.isDirect { return custom.url }
+            if let stream = preResolvedStream, preResolvedStreamKey == externalLinkKey { return stream.url }
+            return interceptedStreamURL
+        }
         if currentIsDirectStream { return currentStreamURL }
+        if let stream = preResolvedStream, preResolvedStreamKey == externalLinkKey { return stream.url }
         if let direct = activeVideo?.directStreamURL { return direct }
         return interceptedStreamURL
+    }
+
+    private var directStreamHeaders: [String: String]? {
+        guard let directURL = resolvedDirectURL else { return nil }
+        if let stream = preResolvedStream, preResolvedStreamKey == externalLinkKey, stream.url == directURL {
+            return stream.headers
+        }
+        if directURL == interceptedStreamURL {
+            return interceptedStreamHeaders
+        }
+        if let custom = activeCustomLink, custom.isDirect, custom.url == directURL {
+            let headers = StreamLinkResolver.defaultHeaders(for: directURL)
+            return headers.count > 1 ? headers : nil
+        }
+        if let video = activeVideo, video.directStreamURL == directURL, video.id.hasPrefix("rt_") {
+            return StreamLinkResolver.defaultHeaders(for: directURL)
+        }
+        return nil
     }
 
     private var subtitle: String {
@@ -153,7 +205,7 @@ struct UniversalPlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if isResolving && activeCustomLink == nil && !currentIsDirectStream {
+            if (isResolving && activeCustomLink == nil && !currentIsDirectStream) || needsExternalLinkResolution {
                 VStack(spacing: 14) {
                     ProgressView()
                         .tint(KPTheme.accentOrange)
@@ -178,13 +230,36 @@ struct UniversalPlayerView: View {
                     availableVoiceovers: currentEpisodeVoiceovers,
                     currentVoiceoverName: currentVoiceoverName,
                     hasNextEpisode: nextEpisodeTarget != nil,
-                    headers: (directURL == interceptedStreamURL) ? interceptedStreamHeaders : nil,
+                    headers: directStreamHeaders,
                     onPlaybackFailed: {
                         if directURL == interceptedStreamURL {
                             failedInterceptedURLs.insert(directURL.absoluteString)
                             interceptedStreamURL = nil
                             interceptedStreamHeaders = nil
                             showTemporaryBanner("Поток защищён сайтом, открываем веб-плеер")
+                        } else if let stream = preResolvedStream,
+                                  preResolvedStreamKey == externalLinkKey,
+                                  stream.url == directURL {
+                            failedPreResolvedURLs.insert(directURL.absoluteString)
+                            preResolvedStream = nil
+                            preResolvedStreamKey = nil
+                            resolvedLinkAttempt = externalLinkKey
+                            showTemporaryBanner("Поток защищён сайтом, открываем веб-плеер")
+                        } else if let video = activeVideo,
+                                  video.directStreamURL == directURL,
+                                  let idx = resolvedVideos.firstIndex(where: { $0.id == video.id }) {
+                            // Прямой HLS не открылся в AVPlayer — оставляем то же видео,
+                            // но без directStreamURL, чтобы открылся веб-плеер с embed-страницей.
+                            resolvedVideos[idx] = ResolvedVideo(
+                                id: video.id,
+                                sourceName: video.sourceName,
+                                title: video.title,
+                                durationSeconds: video.durationSeconds,
+                                embedURL: video.embedURL,
+                                directStreamURL: nil,
+                                score: video.score
+                            )
+                            showTemporaryBanner("Поток не открылся, пробуем веб-плеер")
                         }
                     },
                     onSwitchVoiceover: { switchVoiceover(to: $0) },
@@ -296,6 +371,9 @@ struct UniversalPlayerView: View {
         }
         .task(id: episodeResolveKey) {
             await resolveAutomatically()
+        }
+        .task(id: externalLinkKey) {
+            await resolveExternalLinkIfNeeded()
         }
         .task(id: autoNextCountdown) {
             guard let count = autoNextCountdown else { return }
@@ -495,11 +573,69 @@ struct UniversalPlayerView: View {
         try? modelContext.save()
         interceptedStreamURL = nil
         interceptedStreamHeaders = nil
+        preResolvedStream = nil
+        preResolvedStreamKey = nil
+        failedPreResolvedURLs.removeAll()
+        resolveNonce = UUID()
         if rawURL == nil {
-            resolveNonce = UUID()
             showTemporaryBanner("Ручная ссылка сброшена")
         } else {
-            showTemporaryBanner("Ссылка сохранена для этой серии")
+            showTemporaryBanner("Ссылка сохранена — открываем во встроенном плеере")
+        }
+    }
+
+    @MainActor
+    private func resolveExternalLinkIfNeeded() async {
+        let key = externalLinkKey
+        guard let target = externalLinkToResolve else {
+            preResolvedStream = nil
+            preResolvedStreamKey = nil
+            resolvedLinkAttempt = nil
+            return
+        }
+
+        if failedPreResolvedURLs.contains(target.absoluteString) {
+            preResolvedStream = nil
+            preResolvedStreamKey = nil
+            resolvedLinkAttempt = key
+            return
+        }
+
+        if preResolvedStreamKey != key {
+            preResolvedStream = nil
+            preResolvedStreamKey = nil
+            interceptedStreamURL = nil
+            interceptedStreamHeaders = nil
+        }
+
+        let season = currentSeason
+        let episode = currentEpisode
+        let resolved = await resolveStreamLinkWithTimeout(target, season: season, episode: episode)
+        if Task.isCancelled { return }
+        guard key == externalLinkKey else { return }
+
+        if let resolved, !failedPreResolvedURLs.contains(resolved.url.absoluteString) {
+            preResolvedStream = resolved
+            preResolvedStreamKey = key
+        } else {
+            preResolvedStream = nil
+            preResolvedStreamKey = nil
+        }
+        resolvedLinkAttempt = key
+    }
+
+    private func resolveStreamLinkWithTimeout(_ url: URL, season: Int, episode: Int) async -> ResolvedStreamLink? {
+        await withTaskGroup(of: ResolvedStreamLink?.self) { group in
+            group.addTask {
+                await StreamLinkResolver.resolve(url: url, season: season, episode: episode)
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(9))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
 
@@ -528,11 +664,14 @@ struct UniversalPlayerView: View {
 
         guard !currentIsDirectStream, activeCustomLink == nil else {
             resolvedVideos = []
+            selectedVideoIndex = 0
+            isResolving = false
             return
         }
 
         isResolving = true
         selectedVideoIndex = 0
+        resolvedVideos = []
 
         let blocked = episodeRule?.blockedVideoIds ?? []
         let isAnime = request.media.normalizedKey.hasPrefix("anilibria_") ||

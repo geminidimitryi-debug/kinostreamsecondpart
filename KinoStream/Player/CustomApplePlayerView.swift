@@ -368,7 +368,28 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
 
         let asset: AVURLAsset
         if let headers, !headers.isEmpty {
-            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
+            if let cookieHeader = headers["Cookie"], !cookieHeader.isEmpty,
+               let host = url.host, !host.isEmpty {
+                let cookies: [HTTPCookie] = cookieHeader.split(separator: ";").compactMap { part in
+                    let kv = part.split(separator: "=", maxSplits: 1)
+                    guard kv.count == 2 else { return nil }
+                    let name = kv[0].trimmingCharacters(in: .whitespaces)
+                    let value = kv[1].trimmingCharacters(in: .whitespaces)
+                    guard !name.isEmpty else { return nil }
+                    return HTTPCookie(properties: [
+                        .name: name,
+                        .value: value,
+                        .domain: host,
+                        .path: "/",
+                        .version: 0
+                    ])
+                }
+                if !cookies.isEmpty {
+                    options["AVURLAssetHTTPCookiesKey"] = cookies
+                }
+            }
+            asset = AVURLAsset(url: url, options: options)
         } else {
             asset = AVURLAsset(url: url)
         }
