@@ -203,7 +203,7 @@ enum StreamLinkResolver {
 
     // MARK: - Универсальный разбор страницы сайта
 
-    private static func resolveGeneric(pageURL: URL, depth: Int, visited: Set<String>) async -> ResolvedStreamLink? {
+    private static func resolveGeneric(pageURL: URL, depth: Int, visited: Set<String>, referer: String? = nil) async -> ResolvedStreamLink? {
         guard depth <= 3, visited.count < 10, !visited.contains(pageURL.absoluteString) else { return nil }
         var visited = visited
         visited.insert(pageURL.absoluteString)
@@ -211,7 +211,11 @@ enum StreamLinkResolver {
         var request = URLRequest(url: pageURL)
         request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("ru-RU,ru;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
-        request.setValue("\(pageURL.scheme ?? "https")://\(pageURL.host ?? "")/", forHTTPHeaderField: "Referer")
+        // Как во встроенном iframe браузера: Referer — это адрес родительской страницы.
+        // Некоторые плееры (например, api.datavex.ws) по Referer решают, отдавать ли
+        // источник конкретной серии или общий плейлист всех сезонов.
+        let refererValue = referer ?? "\(pageURL.scheme ?? "https")://\(pageURL.host ?? "")/"
+        request.setValue(refererValue, forHTTPHeaderField: "Referer")
         request.timeoutInterval = 12
 
         // Читаем ответ потоково: если по ссылке внезапно оказался сам видеофайл
@@ -273,7 +277,12 @@ enum StreamLinkResolver {
                 if let resolved = await resolveVK(oid: oid, videoID: videoID) { return resolved }
                 continue
             }
-            if let resolved = await resolveGeneric(pageURL: iframe, depth: depth + 1, visited: visited) {
+            if let resolved = await resolveGeneric(
+                pageURL: iframe,
+                depth: depth + 1,
+                visited: visited,
+                referer: pageURL.absoluteString
+            ) {
                 return resolved
             }
         }
@@ -287,7 +296,7 @@ enum StreamLinkResolver {
         var seen = Set<String>()
 
         func append(_ value: String) {
-            let cleaned = value.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n\"'<>()[]{}"))
+            let cleaned = value.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n\"'<>()[]{},;"))
             guard !cleaned.isEmpty, !cleaned.hasPrefix("blob:"), !cleaned.hasPrefix("data:") else { return }
             let resolved: URL?
             if cleaned.hasPrefix("//") {
@@ -305,9 +314,12 @@ enum StreamLinkResolver {
             }
         }
 
+        // Важно: после .m3u8/.mp4 должен идти разделитель (кавычка, пробел, конец строки).
+        // Иначе ссылка вида «/video.mp4/master.m3u8?token=...» обрезается до «/video.mp4»
+        // (и такой «поток» отдаёт 404).
         let patterns: [(pattern: String, group: Int)] = [
-            (#"https?://[^"'\s<>\\]+?\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?"#, 0),
-            (#"(?<!:)//[^"'\s<>\\]+?\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?"#, 0),
+            (#"https?://[^"'\s<>\\]+?\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?(?=["'\s<>\\]|$)"#, 0),
+            (#"(?<!:)//[^"'\s<>\\]+?\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?(?=["'\s<>\\]|$)"#, 0),
             (#"["'](/[^"'\s<>\\]+?\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?)["']"#, 1)
         ]
 

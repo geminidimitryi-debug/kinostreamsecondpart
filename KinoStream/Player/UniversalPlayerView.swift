@@ -630,7 +630,7 @@ struct UniversalPlayerView: View {
                 await StreamLinkResolver.resolve(url: url, season: season, episode: episode)
             }
             group.addTask {
-                try? await Task.sleep(for: .seconds(9))
+                try? await Task.sleep(for: .seconds(15))
                 return nil
             }
             let first = await group.next() ?? nil
