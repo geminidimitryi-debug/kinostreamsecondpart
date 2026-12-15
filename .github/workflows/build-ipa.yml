@@ -7,7 +7,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # macos-26 (macos-latest) содержит Xcode 26+ с iOS 26 SDK — именно он включает
+    # нативный системный стиль Liquid Glass («стеклянный» iOS 26/27) во всём приложении.
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
@@ -23,6 +25,7 @@ jobs:
 
       - name: Build Unsigned App
         run: |
+          xcodebuild -version
           PROJ=$(ls -d *.xcodeproj | head -n 1)
           echo "Found project: $PROJ"
           xcodebuild \

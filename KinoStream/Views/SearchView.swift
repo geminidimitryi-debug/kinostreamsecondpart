@@ -76,8 +76,7 @@ struct SearchView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .background(KPTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .kpGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     // MARK: - Экран до ввода: История поиска + Быстрые подсказки
@@ -137,8 +136,7 @@ struct SearchView: View {
                                 }
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
-                                .background(KPTheme.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .kpGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
                         }
                     }
@@ -162,8 +160,7 @@ struct SearchView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 10)
-                                    .background(KPTheme.surface)
-                                    .clipShape(Capsule())
+                                    .kpGlass(in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -187,13 +184,7 @@ struct SearchView: View {
                         Button {
                             selectedFilter = tab
                         } label: {
-                            Text(tab)
-                                .font(.caption.bold())
-                                .foregroundStyle(isSelected ? .white : KPTheme.textSecondary)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(isSelected ? KPTheme.accentOrange : KPTheme.surface)
-                                .clipShape(Capsule())
+                            filterTabLabel(tab, isSelected: isSelected)
                         }
                         .buttonStyle(.plain)
                     }
@@ -296,8 +287,23 @@ struct SearchView: View {
                 .foregroundStyle(KPTheme.textSecondary.opacity(0.6))
         }
         .padding(10)
-        .background(KPTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .kpGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func filterTabLabel(_ tab: String, isSelected: Bool) -> some View {
+        let text = Text(tab)
+            .font(.caption.bold())
+            .foregroundStyle(isSelected ? .white : KPTheme.textSecondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+
+        if isSelected {
+            text
+                .background(KPTheme.accentOrange, in: Capsule())
+        } else {
+            text.kpGlass(in: Capsule())
+        }
     }
 
     // MARK: - Логика живого поиска (debounce)

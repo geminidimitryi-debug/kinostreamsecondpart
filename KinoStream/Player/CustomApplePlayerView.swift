@@ -43,10 +43,15 @@ struct CustomApplePlayerView: View {
                     if showControls { scheduleAutoHide() }
                 }
 
-            if controller.isBuffering {
+            // Когда панель управления скрыта, показываем отдельный индикатор буферизации.
+            // Если панель видна, индикатор встроен в центральную кнопку (см. controlsOverlay),
+            // чтобы спиннер и кнопка play/pause не накладывались друг на друга.
+            if controller.isBuffering && !showControls {
                 ProgressView()
-                    .tint(KPTheme.accentOrange)
-                    .scaleEffect(1.4)
+                    .tint(.white)
+                    .scaleEffect(1.3)
+                    .frame(width: 68, height: 68)
+                    .kpGlass(in: Circle())
             }
 
             if showControls {
@@ -108,7 +113,7 @@ struct CustomApplePlayerView: View {
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 38, height: 38)
-                            .background(.ultraThinMaterial, in: Circle())
+                            .kpGlass(in: Circle())
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
@@ -134,7 +139,7 @@ struct CustomApplePlayerView: View {
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 38, height: 38)
-                                .background(.ultraThinMaterial, in: Circle())
+                                .kpGlass(in: Circle())
                         }
                         .disabled(!controller.isPiPPossible && !controller.isPiPActive)
                         .opacity((controller.isPiPPossible || controller.isPiPActive) ? 1 : 0.45)
@@ -159,7 +164,7 @@ struct CustomApplePlayerView: View {
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 38, height: 38)
-                                .background(.ultraThinMaterial, in: Circle())
+                                .kpGlass(in: Circle())
                         }
                     }
 
@@ -184,7 +189,7 @@ struct CustomApplePlayerView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 11)
                             .frame(height: 38)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .kpGlass(in: Capsule())
                     }
                 }
                 .padding(.horizontal, 16)
@@ -203,15 +208,23 @@ struct CustomApplePlayerView: View {
                             .foregroundStyle(.white)
                     }
 
-                    Button {
-                        controller.togglePlayPause()
-                        scheduleAutoHide()
-                    } label: {
-                        Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 40, weight: .bold))
-                            .foregroundStyle(.white)
+                    if controller.isBuffering {
+                        ProgressView()
+                            .tint(.white)
+                            .scaleEffect(1.3)
                             .frame(width: 68, height: 68)
-                            .background(.ultraThinMaterial, in: Circle())
+                            .kpGlass(in: Circle())
+                    } else {
+                        Button {
+                            controller.togglePlayPause()
+                            scheduleAutoHide()
+                        } label: {
+                            Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 40, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 68, height: 68)
+                                .kpGlass(in: Circle())
+                        }
                     }
 
                     Button {
@@ -257,7 +270,7 @@ struct CustomApplePlayerView: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(.ultraThinMaterial, in: Capsule())
+                                    .kpGlass(in: Capsule())
                             }
                         }
 

@@ -166,7 +166,7 @@ struct HomeView: View {
                             .font(.headline)
                             .foregroundStyle(.white)
                             .frame(width: 50, height: 50)
-                            .background(.ultraThinMaterial, in: Circle())
+                            .kpGlass(in: Circle())
                     }
                 }
                 .padding(.top, 6)
@@ -322,18 +322,28 @@ struct HomeView: View {
                         selectedCategory = category
                     }
                 } label: {
-                    Text(category.rawValue)
-                        .font(.subheadline.bold())
-                        .foregroundStyle(isSelected ? .white : KPTheme.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(isSelected ? KPTheme.accentOrange : KPTheme.surface)
-                        .clipShape(Capsule())
+                    categoryTabLabel(category, isSelected: isSelected)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func categoryTabLabel(_ category: HomeCategory, isSelected: Bool) -> some View {
+        let text = Text(category.rawValue)
+            .font(.subheadline.bold())
+            .foregroundStyle(isSelected ? .white : KPTheme.textSecondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+
+        if isSelected {
+            text
+                .background(KPTheme.accentOrange, in: Capsule())
+        } else {
+            text.kpGlass(in: Capsule())
+        }
     }
 
     // MARK: - Карусель поджанра

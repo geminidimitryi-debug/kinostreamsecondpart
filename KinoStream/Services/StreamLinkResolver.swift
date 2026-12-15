@@ -218,12 +218,13 @@ enum StreamLinkResolver {
         request.setValue(refererValue, forHTTPHeaderField: "Referer")
         request.timeoutInterval = 12
 
-        // Читаем ответ потоково: если по ссылке внезапно оказался сам видеофайл
-        // (mp4/hls без расширения в адресе), не скачиваем его целиком в память.
-        let bytes: URLSession.AsyncBytes
+        // Загружаем страницу целиком одним запросом: побайтовое чтение через
+        // URLSession.AsyncBytes на больших HTML (100+ КБ) занимало десятки секунд,
+        // из-за чего плеер очень долго висел на загрузке.
+        let rawData: Data
         let response: URLResponse
         do {
-            (bytes, response) = try await URLSession.shared.bytes(for: request)
+            (rawData, response) = try await URLSession.shared.data(for: request)
         } catch {
             return nil
         }
@@ -235,16 +236,7 @@ enum StreamLinkResolver {
             return ResolvedStreamLink(url: pageURL, headers: headers)
         }
 
-        var data = Data()
-        data.reserveCapacity(64 * 1024)
-        do {
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count >= 2_500_000 { break }
-            }
-        } catch {
-            if data.isEmpty { return nil }
-        }
+        let data = rawData.count > 2_500_000 ? Data(rawData.prefix(2_500_000)) : rawData
         let html = String(data: data, encoding: .utf8)
             ?? String(data: data, encoding: .windowsCP1251)
             ?? ""

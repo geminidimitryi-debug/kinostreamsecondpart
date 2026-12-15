@@ -152,8 +152,7 @@ struct MediaDetailView: View {
                         .foregroundStyle(KPTheme.textSecondary)
                 }
                 .padding(14)
-                .background(KPTheme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .kpGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
     }
@@ -167,14 +166,9 @@ struct MediaDetailView: View {
                         Button {
                             selectedSeasonNumber = season.id
                         } label: {
-                            Text("Сезон \(season.id)")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(isSelected ? .black : .white)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                                .background(isSelected ? Color.white : KPTheme.surface)
-                                .clipShape(Capsule())
+                            seasonChipLabel(season.id, isSelected: isSelected)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -209,7 +203,7 @@ struct MediaDetailView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 30, height: 30)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .kpGlass(in: Circle())
 
                     if let saved, saved.progress > 0 {
                         VStack {
@@ -244,10 +238,25 @@ struct MediaDetailView: View {
                 Spacer(minLength: 0)
             }
             .padding(10)
-            .background(KPTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .kpGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func seasonChipLabel(_ id: Int, isSelected: Bool) -> some View {
+        let text = Text("Сезон \(id)")
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(isSelected ? .black : .white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+
+        if isSelected {
+            text
+                .background(Color.white, in: Capsule())
+        } else {
+            text.kpGlass(in: Capsule())
+        }
     }
 
     private func loadVoiceovers() async {

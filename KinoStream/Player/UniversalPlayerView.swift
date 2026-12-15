@@ -21,6 +21,7 @@ struct UniversalPlayerView: View {
     @State private var loadedVoiceovers: [VoiceoverOption]
 
     @State private var isResolving = false
+    @State private var didCompleteInitialResolve = false
     @State private var resolvedVideos: [ResolvedVideo] = []
     @State private var selectedVideoIndex = 0
     @State private var resolveNonce = UUID()
@@ -116,6 +117,19 @@ struct UniversalPlayerView: View {
         externalLinkToResolve != nil && resolvedLinkAttempt != externalLinkKey
     }
 
+    /// Показываем экран загрузки только пока нет готового потока.
+    /// Как только прямой поток найден, сразу открываем плеер и не держим его
+    /// под спиннером, даже если в фоне ещё идёт поиск других источников.
+    private var showsLoadingScreen: Bool {
+        if resolvedDirectURL != nil { return false }
+        if needsExternalLinkResolution { return true }
+        if isResolving { return true }
+        if !didCompleteInitialResolve && activeCustomLink == nil && !currentIsDirectStream {
+            return true
+        }
+        return false
+    }
+
     private var resolvedDirectURL: URL? {
         // Ручная ссылка важнее автоматически найденного источника (даже если у серии есть прямой HLS).
         if let custom = activeCustomLink {
@@ -205,7 +219,7 @@ struct UniversalPlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if (isResolving && activeCustomLink == nil && !currentIsDirectStream) || needsExternalLinkResolution {
+            if showsLoadingScreen {
                 VStack(spacing: 14) {
                     ProgressView()
                         .tint(KPTheme.accentOrange)
@@ -219,6 +233,7 @@ struct UniversalPlayerView: View {
                         .padding(.top, 8)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.ignoresSafeArea())
             } else if let directURL = resolvedDirectURL {
                 CustomApplePlayerView(
                     url: directURL,
@@ -315,7 +330,7 @@ struct UniversalPlayerView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .kpGlass(in: Capsule())
                         .transition(.opacity)
                         .padding(.top, 56)
                 }
@@ -335,7 +350,7 @@ struct UniversalPlayerView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 18)
                                 .padding(.vertical, 12)
-                                .background(.ultraThinMaterial, in: Capsule())
+                                .kpGlass(in: Capsule())
                                 .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
                             }
                         }
@@ -404,7 +419,7 @@ struct UniversalPlayerView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 32, height: 32)
-                    .background(KPTheme.surface, in: Circle())
+                    .kpGlass(in: Circle())
             }
 
             VStack(alignment: .leading, spacing: 1) {
@@ -425,7 +440,7 @@ struct UniversalPlayerView: View {
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(KPTheme.accentOrangeLight)
                     .frame(width: 32, height: 32)
-                    .background(KPTheme.surface, in: Circle())
+                    .kpGlass(in: Circle())
             }
 
             if resolvedVideos.count > 1 && activeCustomLink == nil {
@@ -448,7 +463,7 @@ struct UniversalPlayerView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
-                        .background(KPTheme.surface, in: Capsule())
+                        .kpGlass(in: Capsule())
                 }
             }
 
@@ -458,7 +473,7 @@ struct UniversalPlayerView: View {
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 32, height: 32)
-                        .background(KPTheme.surface, in: Circle())
+                        .kpGlass(in: Circle())
                 }
             }
         }
@@ -487,7 +502,7 @@ struct UniversalPlayerView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 11)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .kpGlass(in: Capsule())
 
                 Button { showModerationSheet = true } label: {
                     Label("Исправить", systemImage: "flag.fill")
@@ -513,7 +528,7 @@ struct UniversalPlayerView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .kpGlass(in: Capsule())
                 }
             }
 
@@ -643,6 +658,7 @@ struct UniversalPlayerView: View {
     private func resolveAutomatically() async {
         interceptedStreamURL = nil
         interceptedStreamHeaders = nil
+        didCompleteInitialResolve = false
 
         if request.media.normalizedKey.hasPrefix("rtmovie_"),
            !request.media.isSeries,
@@ -659,6 +675,7 @@ struct UniversalPlayerView: View {
                 )
             ]
             isResolving = false
+            didCompleteInitialResolve = true
             return
         }
 
@@ -666,6 +683,7 @@ struct UniversalPlayerView: View {
             resolvedVideos = []
             selectedVideoIndex = 0
             isResolving = false
+            didCompleteInitialResolve = true
             return
         }
 
@@ -693,6 +711,7 @@ struct UniversalPlayerView: View {
         )
 
         isResolving = false
+        didCompleteInitialResolve = true
     }
 
     private func handleProgressUpdate(current: Double, duration: Double) {
@@ -732,6 +751,7 @@ struct UniversalPlayerView: View {
         currentSeconds = 0
         interceptedStreamURL = nil
         interceptedStreamHeaders = nil
+        didCompleteInitialResolve = false
 
         currentSeason = target.season
         currentEpisode = target.episode.id
@@ -746,6 +766,7 @@ struct UniversalPlayerView: View {
         guard option.name != currentVoiceoverName else { return }
         interceptedStreamURL = nil
         interceptedStreamHeaders = nil
+        didCompleteInitialResolve = false
         currentVoiceoverName = option.name
         currentStreamURL = option.streamURL
         currentIsDirectStream = option.isDirectStream

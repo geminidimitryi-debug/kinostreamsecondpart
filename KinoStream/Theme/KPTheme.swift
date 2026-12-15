@@ -65,35 +65,67 @@ struct KPPosterImage: View {
     }
 
     var body: some View {
-        ZStack {
-            KPTheme.surface
-
-            if let uiImage = displayImage {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: "film")
-                    .font(.title3)
-                    .foregroundStyle(KPTheme.textSecondary.opacity(0.4))
+        // Color.clear задаёт ровный размер по внешнему .frame, а overlay с scaledToFill
+        // обрезается по этим границам и не вылезает на соседние подписи/таймкод.
+        Color.clear
+            .overlay {
+                if let uiImage = displayImage {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        KPTheme.surface
+                        Image(systemName: "film")
+                            .font(.title3)
+                            .foregroundStyle(KPTheme.textSecondary.opacity(0.4))
+                    }
+                }
             }
-        }
-        .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: url) {
-            guard let url else {
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .task(id: url) {
+                guard let url else {
+                    loadedImage = nil
+                    return
+                }
+                if let cached = PosterCache.shared.memoryImage(for: url) {
+                    loadedImage = cached
+                    return
+                }
                 loadedImage = nil
-                return
+                let img = await PosterCache.shared.loadImage(for: url)
+                if !Task.isCancelled {
+                    loadedImage = img
+                }
             }
-            if let cached = PosterCache.shared.memoryImage(for: url) {
-                loadedImage = cached
-                return
-            }
-            loadedImage = nil
-            let img = await PosterCache.shared.loadImage(for: url)
-            if !Task.isCancelled {
-                loadedImage = img
-            }
+    }
+}
+
+extension View {
+    /// Стеклянная поверхность в стиле Liquid Glass (iOS 26/27) с запасным
+    /// однотонным вариантом для более старых версий iOS.
+    @ViewBuilder
+    func kpGlass<S: InsettableShape>(in shape: S) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.background(.ultraThinMaterial, in: shape)
+        }
+    }
+}
+
+/// Фон строки списка в стеклянном стиле.
+struct KPGlassRowBackground: View {
+    var cornerRadius: CGFloat = 12
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(.ultraThinMaterial)
         }
     }
 }
