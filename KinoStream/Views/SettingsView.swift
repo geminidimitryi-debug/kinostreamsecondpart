@@ -28,16 +28,18 @@ struct SettingsView: View {
                     TextField("Сайт для «Бесстыжих» ({season}, {episode})", text: $settings.shamelessSiteTemplate)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .font(.caption)
                         .foregroundStyle(.white)
 
                     TextField("Сайт для «Декстера» ({season}, {episode})", text: $settings.dexterSiteTemplate)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .font(.caption)
                         .foregroundStyle(.white)
                 } header: {
                     Text("Источники видео")
                 } footer: {
-                    Text("Для «Бесстыжих» и «Декстера» вставьте шаблон ссылки с {season} и {episode}, например: https://site.ru/{season}-sezon-{episode}-seriya")
+                    Text("Для «Бесстыжих», «Декстера» (все сезоны) и «Слово пацана» уже встроены рабочие источники. При желании шаблон можно заменить ссылкой с {season} и {episode}.")
                 }
                 .listRowBackground(KPTheme.surface)
 

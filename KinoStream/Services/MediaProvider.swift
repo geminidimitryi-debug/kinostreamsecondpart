@@ -1092,7 +1092,9 @@ private enum RussianTextHelper {
         "arcane": "Аркейн",
         "the last of us": "Одни из нас",
         "wednesday": "Уэнсдей",
-        "fallout": "Фоллаут"
+        "fallout": "Фоллаут",
+        "the boy's word: blood on the asphalt": "Слово пацана. Кровь на асфальте",
+        "the boy's word": "Слово пацана"
     ]
 
     static func translateGenres(_ genres: [String]?) -> String {

@@ -107,8 +107,16 @@ final class PlayerSettings {
         self.kinopoiskApiKey = defaults.string(forKey: Keys.kinopoiskApiKey) ?? ""
         self.vkAccessToken = defaults.string(forKey: Keys.vkAccessToken) ?? ""
         self.kodikApiToken = defaults.string(forKey: Keys.kodikApiToken) ?? ""
-        self.shamelessSiteTemplate = defaults.string(forKey: Keys.shamelessSiteTemplate) ?? ""
-        self.dexterSiteTemplate = defaults.string(forKey: Keys.dexterSiteTemplate) ?? ""
+        let savedShameless = (defaults.string(forKey: Keys.shamelessSiteTemplate) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.shamelessSiteTemplate = savedShameless.isEmpty
+            ? SourcesConfig.defaultShamelessSiteTemplate
+            : savedShameless
+        let savedDexter = (defaults.string(forKey: Keys.dexterSiteTemplate) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.dexterSiteTemplate = savedDexter.isEmpty
+            ? SourcesConfig.defaultDexterSiteTemplate
+            : savedDexter
         self.defaultSourceRaw = defaults.string(forKey: Keys.defaultSourceRaw) ?? "auto"
         self.githubRepo = defaults.string(forKey: Keys.githubRepo) ?? ""
         self.githubToken = defaults.string(forKey: Keys.githubToken) ?? ""

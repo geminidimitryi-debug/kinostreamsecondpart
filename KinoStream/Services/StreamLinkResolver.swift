@@ -29,7 +29,13 @@ enum StreamLinkResolver {
             }
         }
 
-        return await resolveGeneric(pageURL: url, depth: 0, visited: [])
+        if isDatavexEmbed(url) {
+            if let resolved = await resolveDatavex(embedURL: url, season: season, episode: episode, referer: nil) {
+                return resolved
+            }
+        }
+
+        return await resolveGeneric(pageURL: url, depth: 0, visited: [], season: season, episode: episode)
     }
 
     // MARK: - RuTube
@@ -203,7 +209,14 @@ enum StreamLinkResolver {
 
     // MARK: - Универсальный разбор страницы сайта
 
-    private static func resolveGeneric(pageURL: URL, depth: Int, visited: Set<String>, referer: String? = nil) async -> ResolvedStreamLink? {
+    private static func resolveGeneric(
+        pageURL: URL,
+        depth: Int,
+        visited: Set<String>,
+        referer: String? = nil,
+        season: Int = 1,
+        episode: Int = 1
+    ) async -> ResolvedStreamLink? {
         guard depth <= 3, visited.count < 10, !visited.contains(pageURL.absoluteString) else { return nil }
         var visited = visited
         visited.insert(pageURL.absoluteString)
@@ -269,16 +282,180 @@ enum StreamLinkResolver {
                 if let resolved = await resolveVK(oid: oid, videoID: videoID) { return resolved }
                 continue
             }
+            if isDatavexEmbed(iframe) {
+                if let resolved = await resolveDatavex(
+                    embedURL: iframe,
+                    season: season,
+                    episode: episode,
+                    referer: pageURL.absoluteString
+                ) {
+                    return resolved
+                }
+                continue
+            }
             if let resolved = await resolveGeneric(
                 pageURL: iframe,
                 depth: depth + 1,
                 visited: visited,
-                referer: pageURL.absoluteString
+                referer: pageURL.absoluteString,
+                season: season,
+                episode: episode
             ) {
                 return resolved
             }
         }
 
+        return nil
+    }
+
+    // MARK: - Datavex embed
+
+    private static func isDatavexEmbed(_ url: URL) -> Bool {
+        let host = (url.host ?? "").lowercased()
+        let path = url.path.lowercased()
+        return host.contains("datavex") && path.contains("/embed/")
+    }
+
+    /// Разбирает embed-страницу datavex.ws.
+    ///
+    /// Без «правильного» Referer сайта-партнёра страница содержит полный плейлист всех
+    /// сезонов и серий (объект `seasons`), поэтому брать первый попавшийся .m3u8 нельзя —
+    /// это может быть совсем другой сезон. Выбираем поток строго по запрошенным сезону и серии.
+    private static func resolveDatavex(
+        embedURL: URL,
+        season: Int,
+        episode: Int,
+        referer: String?
+    ) async -> ResolvedStreamLink? {
+        var targetSeason = season
+        var targetEpisode = episode
+
+        if let components = URLComponents(url: embedURL, resolvingAgainstBaseURL: false),
+           let items = components.queryItems {
+            if let rawSeason = items.first(where: { $0.name.lowercased() == "season" })?.value,
+               let parsedSeason = Int(rawSeason), parsedSeason > 0 {
+                targetSeason = parsedSeason
+            }
+            if let rawEpisode = items.first(where: { $0.name.lowercased() == "episode" })?.value,
+               let parsedEpisode = Int(rawEpisode), parsedEpisode > 0 {
+                targetEpisode = parsedEpisode
+            }
+        }
+
+        var request = URLRequest(url: embedURL)
+        request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("ru-RU,ru;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        request.setValue(referer ?? embedURL.absoluteString, forHTTPHeaderField: "Referer")
+        request.timeoutInterval = 12
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode) else {
+            return nil
+        }
+
+        let raw = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .windowsCP1251)
+            ?? ""
+        guard !raw.isEmpty else { return nil }
+
+        // Если на странице есть полный плейлист — берём только нужную серию.
+        if let seasonsJSON = extractDatavexSeasonsJSON(from: raw) {
+            guard let streamURL = selectDatavexStream(
+                fromSeasonsJSON: seasonsJSON,
+                season: targetSeason,
+                episode: targetEpisode
+            ) else {
+                return nil
+            }
+            return await makeVerifiedDatavexLink(streamURL, pageURL: embedURL)
+        }
+
+        // Под Referer сайта-партнёра datavex отдаёт страницу с единственным нужным потоком.
+        let candidates = extractStreamURLs(from: raw, baseURL: embedURL)
+        for candidate in candidates.prefix(4) {
+            if let resolved = await makeVerifiedDatavexLink(candidate, pageURL: embedURL) {
+                return resolved
+            }
+        }
+        return nil
+    }
+
+    private static func extractDatavexSeasonsJSON(from html: String) -> String? {
+        guard let playlistRange = html.range(of: "playlist:") else { return nil }
+        guard let seasonsRange = html.range(of: "seasons:", range: playlistRange.upperBound..<html.endIndex) else {
+            return nil
+        }
+        guard let openBracket = html[seasonsRange.upperBound...].firstIndex(of: "[") else { return nil }
+
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var index = openBracket
+
+        while index < html.endIndex {
+            let character = html[index]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    inString = false
+                }
+            } else if character == "\"" {
+                inString = true
+            } else if character == "[" {
+                depth += 1
+            } else if character == "]" {
+                depth -= 1
+                if depth == 0 {
+                    return String(html[openBracket...index])
+                }
+            }
+            index = html.index(after: index)
+        }
+        return nil
+    }
+
+    private static func selectDatavexStream(fromSeasonsJSON json: String, season: Int, episode: Int) -> URL? {
+        guard let data = json.data(using: .utf8),
+              let seasons = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let seasonObject = seasons.first(where: { integerValue($0["season"]) == season }),
+              let episodes = seasonObject["episodes"] as? [[String: Any]],
+              let episodeObject = episodes.first(where: { integerValue($0["episode"]) == episode })
+                ?? episodes.first(where: { String(describing: $0["episode"] ?? "") == String(episode) }),
+              let hls = episodeObject["hls"] as? String else {
+            return nil
+        }
+
+        let cleaned = decodeEscapes(hls).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: cleaned),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        return url
+    }
+
+    private static func integerValue(_ value: Any?) -> Int? {
+        if let number = value as? NSNumber { return number.intValue }
+        if let string = value as? String {
+            return Int(string.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
+    }
+
+    private static func makeVerifiedDatavexLink(_ streamURL: URL, pageURL: URL) async -> ResolvedStreamLink? {
+        let primaryHeaders = headersForStream(streamURL, pageURL: pageURL)
+        if await verifyStream(streamURL, headers: primaryHeaders) {
+            return ResolvedStreamLink(url: streamURL, headers: primaryHeaders)
+        }
+        let fallbackHeaders = defaultHeaders(for: streamURL)
+        if fallbackHeaders != primaryHeaders,
+           await verifyStream(streamURL, headers: fallbackHeaders) {
+            return ResolvedStreamLink(url: streamURL, headers: fallbackHeaders)
+        }
         return nil
     }
 

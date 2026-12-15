@@ -21,8 +21,21 @@ struct DirectLegalMovie: Identifiable, Hashable, Sendable {
 /// Отдельный сайт для конкретного сериала или фильма (например, «Бесстыжие»)
 struct TitleSiteOverride: Hashable, Sendable {
     let keywords: [String]       // По каким словам в названии срабатывает
+    let excludedKeywords: [String] // Если в названии есть эти слова — правило не применяется
     let siteName: String         // Название источника в плеере
     let urlTemplate: String      // Шаблон URL с {season} и {episode}
+
+    init(
+        keywords: [String],
+        excludedKeywords: [String] = [],
+        siteName: String,
+        urlTemplate: String
+    ) {
+        self.keywords = keywords
+        self.excludedKeywords = excludedKeywords
+        self.siteName = siteName
+        self.urlTemplate = urlTemplate
+    }
 }
 
 enum SourcesConfig {
@@ -42,16 +55,44 @@ enum SourcesConfig {
     static let developerGithubToken: String = ""
 
     // =========================================================================
-    // 👇 ОТДЕЛЬНЫЕ САЙТЫ ДЛЯ КОНКРЕТНЫХ СЕРИАЛОВ (НАПРИМЕР, БЕССТЫЖИЕ) 👇
-    // Вставь рабочий адрес сайта для «Бесстыжих» вместо пустой строки
-    // (либо просто впиши его прямо на iPhone в Настройках -> Сайт для «Бесстыжих»).
-    // Пример: "https://твой-сайт.ru/{season}-sezon/{episode}-seriya.html"
+    // 👇 ВСТРОЕННЫЕ РАБОЧИЕ ИСТОЧНИКИ ДЛЯ КОНКРЕТНЫХ СЕРИАЛОВ 👇
+    // Ссылки уже прописаны в коде и работают сразу, без ручной настройки.
+    // Пользователь при желании может заменить шаблон в Настройках.
     // =========================================================================
+
+    /// «Бесстыжие»: страница серии сайта-обёртки, плеер внутри — datavex.
+    static let defaultShamelessSiteTemplate = "https://shameless-series.ru/{season}-sezon-{episode}-seriya"
+
+    /// «Декстер» (2006, Kinopoisk ID 277537): datavex-плеер со всеми 9 сезонами.
+    static let defaultDexterSiteTemplate = "https://api.datavex.ws/embed/kp/277537?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    /// «Слово пацана. Кровь на асфальте» (Kinopoisk ID 5304403): datavex-плеер, 1 сезон / 9 серий.
+    static let defaultSlovoPatsanaSiteTemplate = "https://api.datavex.ws/embed/kp/5304403?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    /// Исключения, чтобы спин-оффы «Декстера» не открывали сериал 2006 года.
+    static let dexterExcludedKeywords = [
+        "первородный", "original sin", "new blood", "новая кровь", "воскрешение", "resurrection"
+    ]
+
     static let titleSiteOverrides: [TitleSiteOverride] = [
         TitleSiteOverride(
             keywords: ["бесстыжие", "shameless"],
             siteName: "Сайт Бесстыжие",
-            urlTemplate: ""
+            urlTemplate: defaultShamelessSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords: ["декстер", "dexter"],
+            excludedKeywords: dexterExcludedKeywords,
+            siteName: "Сайт Декстер",
+            urlTemplate: defaultDexterSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords: [
+                "слово пацана", "кровь на асфальте", "слово мальчика",
+                "the boy's word", "blood on the asphalt", "slovo patsana"
+            ],
+            siteName: "Слово пацана (онлайн)",
+            urlTemplate: defaultSlovoPatsanaSiteTemplate
         )
     ]
 

@@ -29,6 +29,7 @@ enum AutoStreamResolver {
         "спойлер", "интервью", "подкаст", "теории", "пасхалки", "объяснение концовки",
         "стрим", "stream", "прохождение", "геймплей", "gameplay", "летсплей", "letsplay",
         "майнкрафт", "minecraft", "роблокс", "roblox", "гта", "gta", "rp", "рп",
+        "видеоигра", "видеоигры", "симулятор", "школьник", "школьники", "по мотивам игры",
         "озвучка манги", "манга", "manga", "комикс", "аудиокнига", "фанфик", "пародия",
         "все серии", "весь сезон", "полностью сезон", "подряд", "марафон", "сборник",
         "badcomedian", "деконструкция", "стоит ли смотреть", "анализ фильма",
@@ -37,6 +38,21 @@ enum AutoStreamResolver {
 
     private static let foreignRemakeMarkers: [String] = [
         "русская версия", "российская версия", "нтв", "стс", "тнт", "ремейк", "адаптация"
+    ]
+
+    /// Признаки игровых/рекламных/обзорных роликов в канале и описании RuTube.
+    /// Например, «Слово пацана 1 серия» от игрового канала с ссылкой на сторонний сайт.
+    private static let junkMetadataKeywords: [String] = [
+        "pandaplay", "twitch", "sites.google.com", "roblox", "роблокс",
+        "minecraft", "майнкрафт", "gta", "гта", "геймплей", "gameplay",
+        "прохождение", "летсплей", "letsplay", "стрим", "stream",
+        "реакция", "реакции", "разбор", "обзор", "трейлер", "анонс",
+        "нарезка", "лучшие моменты", "пародия", "донат", "промокод",
+        "накрутка", "симулятор", "видеоигр"
+    ]
+
+    private static let junkMetadataCategories: [String] = [
+        "видеоигр", "игры", "игровые", "киберспорт"
     ]
 
     private static let stopWords: Set<String> = [
@@ -263,47 +279,41 @@ enum AutoStreamResolver {
     ) async -> ResolvedVideo? {
         let combinedTitle = normalize("\(title) \(originalTitle)")
 
-        let userShamelessTemplate = PlayerSettings.shared.shamelessSiteTemplate
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !userShamelessTemplate.isEmpty,
-           (combinedTitle.contains("бесстыжие") || combinedTitle.contains("shameless")) {
-            return await buildOverrideVideo(
-                siteName: "Сайт Бесстыжие",
-                template: userShamelessTemplate,
-                title: title,
-                season: season,
-                episode: episode
-            )
-        }
-
-        let userDexterTemplate = PlayerSettings.shared.dexterSiteTemplate
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !userDexterTemplate.isEmpty,
-           (combinedTitle.contains("декстер") || combinedTitle.contains("dexter")) {
-            return await buildOverrideVideo(
-                siteName: "Сайт Декстер",
-                template: userDexterTemplate,
-                title: title,
-                season: season,
-                episode: episode
-            )
-        }
-
         for rule in SourcesConfig.titleSiteOverrides {
-            let cleanTemplate = rule.urlTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanTemplate.isEmpty else { continue }
-            if rule.keywords.contains(where: { combinedTitle.contains(normalize($0)) }) {
-                return await buildOverrideVideo(
-                    siteName: rule.siteName,
-                    template: cleanTemplate,
-                    title: title,
-                    season: season,
-                    episode: episode
-                )
-            }
+            guard rule.keywords.contains(where: { combinedTitle.contains(normalize($0)) }) else { continue }
+            guard !rule.excludedKeywords.contains(where: { combinedTitle.contains(normalize($0)) }) else { continue }
+
+            let template = effectiveTemplate(for: rule)
+            guard !template.isEmpty else { continue }
+
+            return await buildOverrideVideo(
+                siteName: rule.siteName,
+                template: template,
+                title: title,
+                season: season,
+                episode: episode
+            )
         }
 
         return nil
+    }
+
+    /// Пользовательский шаблон из Настроек имеет приоритет, иначе используется встроенный.
+    private static func effectiveTemplate(for rule: TitleSiteOverride) -> String {
+        let keywords = rule.keywords.map(normalize)
+        let userTemplate: String
+
+        if keywords.contains(where: { $0.contains("бесстыж") || $0.contains("shameless") }) {
+            userTemplate = PlayerSettings.shared.shamelessSiteTemplate
+        } else if keywords.contains(where: { $0.contains("декстер") || $0.contains("dexter") }) {
+            userTemplate = PlayerSettings.shared.dexterSiteTemplate
+        } else {
+            userTemplate = ""
+        }
+
+        let cleanedUser = userTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanedUser.isEmpty { return cleanedUser }
+        return rule.urlTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func buildOverrideVideo(
@@ -659,6 +669,13 @@ enum AutoStreamResolver {
         let title: String
         let duration: Int?
         let embed_url: String?
+        let description: String?
+        let author: RuTubeNamed?
+        let category: RuTubeNamed?
+
+        struct RuTubeNamed: Decodable {
+            let name: String?
+        }
     }
 
     private static func searchRuTube(query: String) async -> [ResolvedVideo] {
@@ -678,6 +695,25 @@ enum AutoStreamResolver {
             let decoded = try JSONDecoder().decode(RuTubeResponse.self, from: data)
 
             return (decoded.results ?? []).compactMap { item in
+                // Отсеиваем игровые/рекламные/обзорные ролики по каналу, категории и описанию.
+                // Одного названия недостаточно: «Слово пацана 1 серия» может оказаться
+                // геймплеем школьников или промо-роликом канала.
+                let authorName = item.author?.name ?? ""
+                let categoryName = item.category?.name ?? ""
+                let description = item.description ?? ""
+                let normalizedCategory = normalize(categoryName)
+                if junkMetadataCategories.contains(where: { normalizedCategory.contains($0) }) {
+                    return nil
+                }
+                let metadata = normalize("\(authorName) \(categoryName) \(description)")
+                if junkMetadataKeywords.contains(where: { metadata.contains($0) }) {
+                    return nil
+                }
+                let normalizedTitle = normalize(item.title)
+                if junkKeywords.contains(where: { normalizedTitle.contains($0) }) {
+                    return nil
+                }
+
                 let rawEmbed = item.embed_url ?? "https://rutube.ru/play/embed/\(item.id)"
                 guard let embedURL = URL(string: rawEmbed) else { return nil }
                 return ResolvedVideo(
