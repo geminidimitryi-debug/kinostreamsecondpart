@@ -1,0 +1,17 @@
+{
+  "host": "0.0.0.0",
+  "port": 8080,
+  "database_path": "data/kinostream.db",
+  "public_url": "",
+  "code_ttl_minutes": 15,
+  "code_resend_cooldown_seconds": 30,
+  "smtp": {
+    "host": "smtp.yandex.ru",
+    "port": 465,
+    "ssl": true,
+    "username": "ВАШ_ЛОГИН@yandex.ru",
+    "password": "ВАШ_ПАРОЛЬ_ПРИЛОЖЕНИЯ_ЯНДЕКСА",
+    "from_email": "ВАШ_ЛОГИН@yandex.ru",
+    "from_name": "KinoStream"
+  }
+}

@@ -28,6 +28,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,8 +42,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.local.kinostream.data.AccountSync
 import com.local.kinostream.data.MediaSourcePreference
 import com.local.kinostream.data.PlayerSettings
+import com.local.kinostream.services.SyncConfig
 import com.local.kinostream.services.SearchAggregator
 import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.player.darkTextFieldColors
@@ -78,6 +81,11 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = hPad, end = hPad, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
+            // 0. Аккаунт и синхронизация (Android / iOS / ПК)
+            item(key = "account") {
+                AccountSettingsSection()
+            }
+
             // 1. Источники видео
             item(key = "sources") {
                 SettingsSection(
@@ -266,6 +274,185 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AccountSettingsSection() {
+    val state by AccountSync.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var serverUrlDraft by remember { mutableStateOf(state.serverUrl) }
+    var mode by remember { mutableStateOf(0) } // 0 — вход, 1 — регистрация
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+
+    SettingsSection(
+        header = "АККАУНТ И СИНХРОНИЗАЦИЯ",
+        footer = "Сервер синхронизации запускается на ноутбуке (инструкция — server/README.md). " +
+            "Укажите его адрес, например http://192.168.1.50:8080. История просмотров, таймкоды и прогресс " +
+            "синхронизируются между Android, iOS и ПК. ${SyncConfig.emailHint} " +
+            "Логин и пароль приложения Яндекса вписываются в server/config.json на ноутбуке."
+    ) {
+        SettingsInputField(
+            label = "Адрес сервера (http://192.168.1.50:8080)",
+            value = serverUrlDraft,
+            onValueChange = {
+                serverUrlDraft = it
+                AccountSync.updateServerUrl(it)
+            }
+        )
+
+        if (state.isLoggedIn) {
+            val user = state.user
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = user?.email?.takeIf { it.isNotEmpty() } ?: "Вы вошли в аккаунт",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (!user?.name.isNullOrEmpty()) {
+                    Text(text = user?.name ?: "", color = KPTheme.textSecondary, fontSize = 12.sp)
+                }
+            }
+            SettingsActionRow(
+                title = if (state.isSyncing) "Синхронизация…" else "Синхронизировать сейчас",
+                enabled = !state.isSyncing && state.serverUrl.isNotEmpty()
+            ) {
+                scope.launch { AccountSync.syncNow(silent = false) }
+            }
+            if (state.lastSyncAt > 0L) {
+                Text(
+                    text = "Последняя синхронизация: " + formatSyncTime(state.lastSyncAt),
+                    color = KPTheme.textSecondary,
+                    fontSize = 12.sp
+                )
+            }
+            SettingsActionRow(title = "Выйти из аккаунта") {
+                scope.launch { AccountSync.logout() }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PresetChip("Вход", 0, mode) { mode = 0 }
+                PresetChip("Регистрация", 1, mode) { mode = 1 }
+            }
+            if (mode == 1) {
+                SettingsInputField(
+                    label = "Имя (необязательно)",
+                    value = name,
+                    onValueChange = { name = it }
+                )
+            }
+            SettingsInputField(
+                label = "Email",
+                value = email,
+                onValueChange = { email = it }
+            )
+            SettingsInputField(
+                label = "Пароль (не менее 6 символов)",
+                value = password,
+                onValueChange = { password = it },
+                isSecret = true
+            )
+            val canSubmit = !state.busy && state.serverUrl.isNotEmpty() &&
+                email.trim().isNotEmpty() && password.length >= 6
+            SettingsActionRow(
+                title = if (mode == 0) "Войти" else "Зарегистрироваться",
+                enabled = canSubmit
+            ) {
+                scope.launch {
+                    if (mode == 0) {
+                        AccountSync.login(email, password)
+                    } else {
+                        AccountSync.register(email, password, name)
+                    }
+                }
+            }
+
+            val sentTo = state.codeSentTo
+            if (sentTo != null) {
+                Text(
+                    text = "Код подтверждения отправлен на $sentTo",
+                    color = KPTheme.textSecondary,
+                    fontSize = 12.sp
+                )
+                if (state.debugCode != null) {
+                    Text(
+                        text = "Код (режим отладки — почта на сервере не настроена): ${state.debugCode}",
+                        color = KPTheme.accentOrangeLight,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                SettingsInputField(
+                    label = "Код из письма (6 цифр)",
+                    value = code,
+                    onValueChange = { code = it }
+                )
+                SettingsActionRow(
+                    title = "Подтвердить код",
+                    enabled = !state.busy && code.trim().length >= 4
+                ) {
+                    scope.launch {
+                        AccountSync.verify(sentTo, code)
+                        if (AccountSync.state.value.isLoggedIn) {
+                            code = ""
+                            password = ""
+                        }
+                    }
+                }
+                SettingsActionRow(
+                    title = "Отправить код ещё раз",
+                    enabled = !state.busy
+                ) {
+                    scope.launch { AccountSync.resendCode(sentTo) }
+                }
+            }
+        }
+
+        state.message?.let { msg ->
+            Text(
+                text = msg,
+                color = if (state.isError) Color(0xFFFF6B6B) else KPTheme.textSecondary,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+private fun formatSyncTime(ms: Long): String {
+    val sdf = java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault())
+    return sdf.format(java.util.Date(ms))
+}
+
+@Composable
+private fun SettingsActionRow(
+    title: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvFocusableItem(RoundedCornerShape(10.dp), scaleOnFocus = 1.01f) {
+                if (enabled) onClick()
+            }
+            .background(KPTheme.surfaceElevated, RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            color = if (enabled) KPTheme.accentOrangeLight else KPTheme.textSecondary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 

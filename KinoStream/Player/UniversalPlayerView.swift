@@ -839,5 +839,10 @@ struct UniversalPlayerView: View {
             modelContext.insert(item)
         }
         try? modelContext.save()
+        // Отправляем прогресс на сервер синхронизации (если пользователь вошёл в аккаунт).
+        let context = modelContext
+        Task { @MainActor in
+            AccountSync.shared.scheduleSync(modelContext: context)
+        }
     }
 }

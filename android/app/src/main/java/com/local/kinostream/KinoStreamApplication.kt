@@ -5,6 +5,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.local.kinostream.data.AccountSync
 import com.local.kinostream.data.HttpClientProvider
 import com.local.kinostream.data.KinoDatabase
 import com.local.kinostream.data.PlayerSettings
@@ -19,6 +20,7 @@ class KinoStreamApplication : Application(), ImageLoaderFactory {
         PlayerSettings.init(this)
         SearchHistoryStore.init(this)
         KinoDatabase.init(this)
+        AccountSync.init(this)
     }
 
     override fun newImageLoader(): ImageLoader {

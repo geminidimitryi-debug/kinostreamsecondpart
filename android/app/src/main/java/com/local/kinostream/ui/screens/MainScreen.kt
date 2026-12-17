@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.local.kinostream.data.AccountSync
 import com.local.kinostream.data.MediaSearchResult
 import com.local.kinostream.data.PlaybackRequest
 import com.local.kinostream.ui.components.rememberIsTvDevice
@@ -61,6 +63,11 @@ fun MainScreen() {
     var selectedTab by remember { mutableStateOf(MainTab.HOME) }
     var selectedDetailMedia by remember { mutableStateOf<MediaSearchResult?>(null) }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
+
+    // Синхронизация истории при запуске приложения (если пользователь вошёл в аккаунт).
+    LaunchedEffect(Unit) {
+        runCatching { AccountSync.syncNow(silent = true) }
+    }
 
     Box(
         modifier = Modifier

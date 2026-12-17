@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KinoStream</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div class="brand" id="brandHome" title="На главную">
+        <span class="brand-logo">K</span>
+        <span class="brand-name">Kino<span>Stream</span></span>
+      </div>
+      <nav id="mainNav">
+        <button class="nav-btn active" data-view="home" type="button">Главное</button>
+        <button class="nav-btn" data-view="search" type="button">Поиск</button>
+        <button class="nav-btn" data-view="mylib" type="button">Моё</button>
+        <button class="nav-btn" data-view="settings" type="button">Настройки</button>
+      </nav>
+      <div id="accountBadge" class="account-badge" title="Аккаунт и синхронизация"></div>
+    </header>
+
+    <main id="main">
+      <!-- Главная -->
+      <section id="view-home" class="view">
+        <div class="category-tabs" id="categoryTabs">
+          <button class="cat-btn active" data-category="movies" type="button">Фильмы</button>
+          <button class="cat-btn" data-category="series" type="button">Сериалы</button>
+          <button class="cat-btn" data-category="anime" type="button">Аниме</button>
+        </div>
+        <div id="homeShelves"></div>
+      </section>
+
+      <!-- Поиск -->
+      <section id="view-search" class="view hidden">
+        <div class="search-bar">
+          <span class="search-icon">⌕</span>
+          <input id="searchInput" type="text" placeholder="Поиск фильмов, сериалов, аниме…" autocomplete="off" spellcheck="false">
+          <span id="searchStatus" class="search-status"></span>
+        </div>
+        <div id="searchResults" class="grid"></div>
+        <div id="searchEmpty" class="empty-state hidden">Ничего не найдено. Попробуйте другое название.</div>
+      </section>
+
+      <!-- Моё -->
+      <section id="view-mylib" class="view hidden">
+        <div class="view-head">
+          <h1 class="view-title">Моё</h1>
+          <p class="view-subtitle" id="mylibHint">История просмотров и прогресс. Синхронизируется между ПК, Android и iOS.</p>
+        </div>
+        <div id="mylibList" class="mylib-list"></div>
+        <div id="mylibEmpty" class="empty-state hidden">
+          История просмотров пуста. Начните смотреть фильм или сериал — прогресс появится здесь.
+        </div>
+      </section>
+
+      <!-- Настройки -->
+      <section id="view-settings" class="view hidden">
+        <div class="view-head">
+          <h1 class="view-title">Настройки</h1>
+        </div>
+        <div id="settingsContainer" class="settings-container"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Карточка тайтла -->
+  <div id="detailOverlay" class="overlay hidden">
+    <div id="detailSheet" class="detail-sheet"></div>
+  </div>
+
+  <!-- Плеер -->
+  <div id="playerOverlay" class="player-overlay hidden">
+    <video id="video" playsinline preload="auto"></video>
+
+    <div id="playerLoading" class="player-loading">
+      <div class="spinner"></div>
+      <div id="playerLoadingText" class="player-loading-text">Поиск источника…</div>
+    </div>
+
+    <div id="playerError" class="player-error hidden">
+      <div class="player-error-icon">⚠</div>
+      <div id="playerErrorText" class="player-error-text"></div>
+      <div class="player-error-actions">
+        <button id="playerRetryBtn" class="btn primary" type="button">Повторить</button>
+        <button id="playerCloseBtn" class="btn" type="button">Закрыть</button>
+      </div>
+    </div>
+
+    <div id="playerTop" class="player-top">
+      <button id="playerBack" class="icon-btn" type="button" title="Назад (Esc)">←</button>
+      <div class="player-title-wrap">
+        <div id="playerTitle" class="player-title"></div>
+        <div id="playerSubtitle" class="player-subtitle"></div>
+      </div>
+      <div id="playerSource" class="player-source"></div>
+    </div>
+
+    <div id="playerCenter" class="player-center">
+      <button id="playerBigPlay" class="big-play" type="button" title="Смотреть">▶</button>
+    </div>
+
+    <div id="playerBottom" class="player-bottom">
+      <div class="seek-row">
+        <span id="timeCurrent" class="time">0:00</span>
+        <div class="seek-wrap" id="seekWrap">
+          <div class="seek-track"></div>
+          <div class="seek-buffered" id="seekBuffered"></div>
+          <div class="seek-played" id="seekPlayed"></div>
+          <input id="seekSlider" type="range" min="0" max="1000" step="1" value="0" aria-label="Позиция воспроизведения">
+        </div>
+        <span id="timeTotal" class="time">0:00</span>
+      </div>
+      <div class="controls-row">
+        <button id="playPauseBtn" class="icon-btn" type="button" title="Пуск / пауза (Пробел)">▶</button>
+        <button id="muteBtn" class="icon-btn" type="button" title="Звук (M)">🔊</button>
+        <input id="volumeSlider" type="range" min="0" max="1" step="0.02" value="1" aria-label="Громкость" title="Громкость">
+        <div class="controls-spacer"></div>
+        <button id="skipIntroBtn" class="pill-btn hidden" type="button">Пропустить интро</button>
+        <button id="nextEpBtn" class="pill-btn hidden" type="button">Следующая серия</button>
+        <button id="fullscreenBtn" class="icon-btn" type="button" title="Во весь экран (F)">⛶</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="vendor/hls.min.js"></script>
+  <script src="data/catalog.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/bridge.js"></script>
+  <script src="js/providers.js"></script>
+  <script src="js/sync.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

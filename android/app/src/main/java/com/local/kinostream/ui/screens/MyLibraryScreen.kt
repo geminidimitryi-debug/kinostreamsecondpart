@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.local.kinostream.data.AccountSync
 import com.local.kinostream.data.KinoDatabase
 import com.local.kinostream.data.MediaSearchResult
 import com.local.kinostream.data.PlaybackRequest
@@ -54,6 +56,11 @@ fun MyLibraryScreen(
     val isTv = rememberIsWideScreen()
     val history by KinoDatabase.history.collectAsState()
     val hPad = if (isTv) 28.dp else 16.dp
+
+    // Подтягиваем актуальную историю с сервера при открытии раздела «Моё».
+    LaunchedEffect(Unit) {
+        runCatching { AccountSync.syncNow(silent = true) }
+    }
 
     Column(
         modifier = Modifier
@@ -182,6 +189,7 @@ fun MyLibraryScreen(
                                 .size(36.dp)
                                 .tvFocusableItem(CircleShape, scaleOnFocus = 1.08f) {
                                     KinoDatabase.deleteHistory(item.contentKey)
+                                    AccountSync.recordDeletion(item.contentKey)
                                 },
                             contentAlignment = Alignment.Center
                         ) {

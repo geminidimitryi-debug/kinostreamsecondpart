@@ -1,6 +1,9 @@
 import SwiftUI
 
 struct MainTabView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
+
     init() {
         // На iOS 26/27 не переопределяем фон таб-бара: система сама рисует
         // нативный Liquid Glass. Непрозрачный фон оставляем только для старых iOS.
@@ -36,5 +39,23 @@ struct MainTabView: View {
                 }
         }
         .tint(KPTheme.accentOrange)
+        .task {
+            // Подтягиваем историю с сервера при запуске (если пользователь вошёл в аккаунт).
+            await AccountSync.shared.autoSync(modelContext: modelContext)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                Task { @MainActor in
+                    await AccountSync.shared.autoSync(modelContext: modelContext)
+                }
+            case .background:
+                Task { @MainActor in
+                    await AccountSync.shared.syncNow(modelContext: modelContext, silent: true)
+                }
+            default:
+                break
+            }
+        }
     }
 }

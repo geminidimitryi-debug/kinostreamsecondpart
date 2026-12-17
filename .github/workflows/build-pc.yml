@@ -1,0 +1,54 @@
+name: Build PC (Windows)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'pc/**'
+      - '.github/workflows/build-pc.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        working-directory: pc
+        run: npm install --no-audit --no-fund
+
+      - name: Package Electron app (win32 x64)
+        working-directory: pc
+        run: npm run package
+
+      - name: Verify build output
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "pc/dist/KinoStream-win32-x64/KinoStream.exe")) {
+            Write-Error "KinoStream.exe not found"
+            Get-ChildItem pc/dist -Recurse | Select-Object FullName
+            exit 1
+          }
+          Get-ChildItem pc/dist/KinoStream-win32-x64 | Select-Object Name, Length
+
+      - name: Create ZIP archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Compress-Archive -Path "pc/dist/KinoStream-win32-x64" -DestinationPath "KinoStream-PC-win32-x64.zip" -Force
+          Get-Item KinoStream-PC-win32-x64.zip | Select-Object Name, Length
+
+      - name: Upload PC artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KinoStream-PC-Windows
+          path: KinoStream-PC-win32-x64.zip
+          if-no-files-found: error

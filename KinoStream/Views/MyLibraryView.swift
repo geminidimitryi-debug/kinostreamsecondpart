@@ -87,13 +87,25 @@ struct MyLibraryView: View {
             .fullScreenCover(item: $activePlayback) { request in
                 UniversalPlayerView(request: request)
             }
+            .task {
+                await AccountSync.shared.autoSync(modelContext: modelContext)
+            }
         }
     }
 
     private func deleteItems(at offsets: IndexSet) {
+        var deletedKeys: [String] = []
         for index in offsets {
-            modelContext.delete(history[index])
+            let item = history[index]
+            deletedKeys.append(item.contentKey)
+            modelContext.delete(item)
         }
         try? modelContext.save()
+        let context = modelContext
+        Task { @MainActor in
+            for key in deletedKeys {
+                AccountSync.shared.recordDeletion(contentKey: key, modelContext: context)
+            }
+        }
     }
 }

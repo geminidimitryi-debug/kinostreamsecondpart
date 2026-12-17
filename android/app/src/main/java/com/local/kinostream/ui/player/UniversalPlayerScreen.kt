@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.local.kinostream.data.EpisodeOption
+import com.local.kinostream.data.AccountSync
 import com.local.kinostream.data.KinoDatabase
 import com.local.kinostream.data.MediaSourcePreference
 import com.local.kinostream.data.PlaybackRequest
@@ -274,6 +275,8 @@ fun UniversalPlayerScreen(
             )
         }
         KinoDatabase.upsertHistory(item)
+        // Отправляем прогресс на сервер синхронизации (если пользователь вошёл в аккаунт).
+        AccountSync.scheduleSync()
     }
 
     fun skipIntroNow(banner: Boolean = false) {

@@ -7,6 +7,9 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                // MARK: - Аккаунт и синхронизация (Android / iOS / ПК)
+                AccountSettingsSection()
+
                 // MARK: - Источники (VK, RuTube, Аниме, Бесстыжие и Декстер)
                 Section {
                     Picker("Источник по умолчанию", selection: $settings.defaultSource) {
