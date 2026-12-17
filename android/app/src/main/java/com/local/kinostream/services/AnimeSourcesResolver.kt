@@ -134,6 +134,38 @@ object AnimeSourcesResolver {
         val englishName: String
     )
 
+    /// GET с повтором при 429/5xx — AniLibria периодически ограничивает частоту запросов.
+    private fun httpGetWithRetry(client: okhttp3.OkHttpClient, url: String): String? {
+        for (attempt in 0 until 3) {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+            val pair = runCatching {
+                client.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    val body = if (code in 200..299) resp.body?.string().orEmpty() else ""
+                    code to body
+                }
+            }.getOrNull()
+            if (pair != null) {
+                val (code, body) = pair
+                if (code in 200..299 && body.isNotEmpty()) return body
+                val retryable = code == 429 || code == 408 || code in 500..599
+                if (!retryable) return null
+            }
+            if (attempt < 2) {
+                try {
+                    Thread.sleep(350L * (attempt + 1))
+                } catch (_: InterruptedException) {
+                    return null
+                }
+            }
+        }
+        return null
+    }
+
     private fun searchAniLibria(
         query: String,
         expectedTitle: String,
@@ -150,29 +182,21 @@ object AnimeSourcesResolver {
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
 
-        val releases = runCatching {
-            client.newCall(
-                Request.Builder()
-                    .url(searchUrl)
-                    .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
-                    .build()
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val body = resp.body?.string()?.trim().orEmpty()
-                if (!body.startsWith("[")) return@use emptyList()
-                val arr = JSONArray(body)
-                (0 until arr.length()).mapNotNull { idx ->
-                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
-                    val nameObj = o.optJSONObject("name")
-                    val yearVal = if (o.has("year") && !o.isNull("year")) o.optInt("year") else null
-                    ReleaseSummary(
-                        id = o.optInt("id"),
-                        year = yearVal,
-                        typeValue = o.optJSONObject("type")?.optCleanString("value").orEmpty(),
-                        mainName = nameObj?.optCleanString("main").orEmpty(),
-                        englishName = nameObj?.optCleanString("english").orEmpty()
-                    )
-                }
+        val releases: List<ReleaseSummary> = runCatching {
+            val body = httpGetWithRetry(client, searchUrl)?.trim().orEmpty()
+            if (!body.startsWith("[")) return@runCatching emptyList<ReleaseSummary>()
+            val arr = JSONArray(body)
+            (0 until arr.length()).mapNotNull { idx ->
+                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val nameObj = o.optJSONObject("name")
+                val yearVal = if (o.has("year") && !o.isNull("year")) o.optInt("year") else null
+                ReleaseSummary(
+                    id = o.optInt("id"),
+                    year = yearVal,
+                    typeValue = o.optJSONObject("type")?.optCleanString("value").orEmpty(),
+                    mainName = nameObj?.optCleanString("main").orEmpty(),
+                    englishName = nameObj?.optCleanString("english").orEmpty()
+                )
             }
         }.getOrElse { return null }
 
@@ -212,50 +236,43 @@ object AnimeSourcesResolver {
         } ?: return null
 
         val detailUrl = "https://anilibria.top/api/v1/anime/releases/${chosen.id}"
+        val detailBody = httpGetWithRetry(client, detailUrl) ?: return null
         return runCatching {
-            client.newCall(
-                Request.Builder()
-                    .url(detailUrl)
-                    .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
-                    .build()
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val detail = JSONObject(resp.body?.string().orEmpty())
-                val eps = detail.optJSONArray("episodes") ?: return@use null
-                var targetEp: JSONObject? = null
-                for (i in 0 until eps.length()) {
-                    val ep = eps.optJSONObject(i) ?: continue
-                    val ord = if (ep.has("ordinal") && !ep.isNull("ordinal")) ep.optDouble("ordinal").toInt() else null
-                    val sort = if (ep.has("sort_order") && !ep.isNull("sort_order")) ep.optInt("sort_order") else null
-                    if (ord == episode || sort == episode) {
-                        targetEp = ep
-                        break
-                    }
+            val detail = JSONObject(detailBody)
+            val eps = detail.optJSONArray("episodes") ?: return@runCatching null
+            var targetEp: JSONObject? = null
+            for (i in 0 until eps.length()) {
+                val ep = eps.optJSONObject(i) ?: continue
+                val ord = if (ep.has("ordinal") && !ep.isNull("ordinal")) ep.optDouble("ordinal").toInt() else null
+                val sort = if (ep.has("sort_order") && !ep.isNull("sort_order")) ep.optInt("sort_order") else null
+                if (ord == episode || sort == episode) {
+                    targetEp = ep
+                    break
                 }
-                val ep = targetEp ?: return@use null
-                val rawStream = ep.optNullableString("hls_1080")
-                    ?: ep.optNullableString("hls_720")
-                    ?: ep.optNullableString("hls_480")
-                    ?: return@use null
-
-                if (!rawStream.startsWith("http")) return@use null
-
-                val releaseTitle = detail.optJSONObject("name")?.optNullableString("main") ?: query
-                val epNameRaw = ep.optCleanString("name")
-                val epName = if (epNameRaw.isNotEmpty()) " — $epNameRaw" else ""
-                val dur = if (ep.has("duration") && !ep.isNull("duration")) ep.optInt("duration") else 1440
-
-                ResolvedVideo(
-                    id = "anilibria_${detail.optInt("id")}_$episode",
-                    sourceName = "AniLibria (HLS)",
-                    title = "$releaseTitle • $episode серия$epName",
-                    durationSeconds = dur,
-                    embedURL = rawStream,
-                    directStreamURL = rawStream,
-                    streamHeaders = mapOf("User-Agent" to HttpClientProvider.MOBILE_USER_AGENT),
-                    score = 350
-                )
             }
+            val ep = targetEp ?: return@runCatching null
+            val rawStream = ep.optNullableString("hls_1080")
+                ?: ep.optNullableString("hls_720")
+                ?: ep.optNullableString("hls_480")
+                ?: return@runCatching null
+
+            if (!rawStream.startsWith("http")) return@runCatching null
+
+            val releaseTitle = detail.optJSONObject("name")?.optNullableString("main") ?: query
+            val epNameRaw = ep.optCleanString("name")
+            val epName = if (epNameRaw.isNotEmpty()) " — $epNameRaw" else ""
+            val dur = if (ep.has("duration") && !ep.isNull("duration")) ep.optInt("duration") else 1440
+
+            ResolvedVideo(
+                id = "anilibria_${detail.optInt("id")}_$episode",
+                sourceName = "AniLibria (HLS)",
+                title = "$releaseTitle • $episode серия$epName",
+                durationSeconds = dur,
+                embedURL = rawStream,
+                directStreamURL = rawStream,
+                streamHeaders = mapOf("User-Agent" to HttpClientProvider.MOBILE_USER_AGENT),
+                score = 350
+            )
         }.getOrNull()
     }
 
