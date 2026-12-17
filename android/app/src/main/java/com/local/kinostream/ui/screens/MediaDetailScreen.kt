@@ -61,6 +61,7 @@ import com.local.kinostream.services.SearchAggregator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.BiasAlignment
 import com.local.kinostream.ui.components.rememberIsWideScreen
+import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
