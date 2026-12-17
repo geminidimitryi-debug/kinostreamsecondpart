@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <size
+                android:width="320dp"
+                android:height="180dp" />
+            <gradient
+                android:angle="0"
+                android:endColor="#1A1A1C"
+                android:startColor="#0A0A0A" />
+        </shape>
+    </item>
+    <item
+        android:gravity="center"
+        android:width="84dp"
+        android:height="84dp">
+        <shape android:shape="oval">
+            <gradient
+                android:angle="315"
+                android:endColor="#FF7A00"
+                android:startColor="#FF5500" />
+        </shape>
+    </item>
+    <item
+        android:drawable="@drawable/tv_play_triangle"
+        android:gravity="center"
+        android:width="44dp"
+        android:height="44dp" />
+</layer-list>

@@ -1,0 +1,215 @@
+package com.local.kinostream.ui.theme
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
+
+object KPTheme {
+    val background = Color(0xFF0A0A0A)
+    val surface = Color(0xFF1A1A1C)
+    val surfaceElevated = Color(0xFF26262B)
+    val accentOrange = Color(0xFFFF5500)
+    val accentOrangeLight = Color(0xFFFF7A00)
+    val ratingGreen = Color(0xFF3BB33B)
+    val ratingGray = Color(0xFF787878)
+    val textSecondary = Color(0xFF9E9E9E)
+
+    val orangeGradient = Brush.horizontalGradient(
+        colors = listOf(accentOrange, accentOrangeLight)
+    )
+
+    val goldRatingGradient = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFFDEAE40),
+            Color(0xFFB38024)
+        )
+    )
+
+    val glassFill = Color(0xB3222226)
+    val glassBorder = Color.White.copy(alpha = 0.22f)
+}
+
+private val KinoDarkColorScheme = darkColorScheme(
+    primary = KPTheme.accentOrange,
+    secondary = KPTheme.accentOrangeLight,
+    background = KPTheme.background,
+    surface = KPTheme.surface,
+    surfaceVariant = KPTheme.surfaceElevated,
+    onPrimary = Color.White,
+    onSecondary = Color.White,
+    onBackground = Color.White,
+    onSurface = Color.White,
+    onSurfaceVariant = KPTheme.textSecondary
+)
+
+@Composable
+fun KinoStreamTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = KinoDarkColorScheme,
+        content = content
+    )
+}
+
+@Composable
+fun KPRatingBadge(
+    rating: Double,
+    isLarge: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(if (isLarge) 6.dp else 4.dp)
+    val bgModifier = when {
+        rating >= 8.2 -> Modifier.background(KPTheme.goldRatingGradient, shape)
+        rating >= 7.0 -> Modifier.background(KPTheme.ratingGreen, shape)
+        else -> Modifier.background(KPTheme.ratingGray, shape)
+    }
+
+    Box(
+        modifier = modifier
+            .then(bgModifier)
+            .padding(
+                horizontal = if (isLarge) 8.dp else 6.dp,
+                vertical = if (isLarge) 4.dp else 2.dp
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = String.format("%.1f", rating),
+            fontSize = if (isLarge) 14.sp else 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color.White
+        )
+    }
+}
+
+@Composable
+fun KPPosterImage(
+    url: String?,
+    cornerRadius: Dp = 10.dp,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(KPTheme.surface),
+        contentAlignment = Alignment.Center
+    ) {
+        if (url.isNullOrBlank()) {
+            Icon(
+                imageVector = Icons.Filled.Movie,
+                contentDescription = null,
+                tint = KPTheme.textSecondary.opacity(0.4f)
+            )
+        } else {
+            SubcomposeAsyncImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                loading = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(KPTheme.surface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Movie,
+                            contentDescription = null,
+                            tint = KPTheme.textSecondary.opacity(0.25f)
+                        )
+                    }
+                },
+                error = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(KPTheme.surface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Movie,
+                            contentDescription = null,
+                            tint = KPTheme.textSecondary.opacity(0.4f)
+                        )
+                    }
+                }
+            )
+        }
+    }
+}
+
+fun Color.opacity(alpha: Float): Color = this.copy(alpha = alpha)
+
+/**
+ * Стеклянная поверхность в стиле Liquid Glass только для интерактивных
+ * пилюль/кнопок/плеера/нижней панели. Карточки, списки и поля ввода остаются
+ * обычными тёмными (KPTheme.surface).
+ */
+fun Modifier.kpGlass(shape: Shape): Modifier =
+    this
+        .clip(shape)
+        .background(KPTheme.glassFill, shape)
+        .border(BorderStroke(1.dp, KPTheme.glassBorder), shape)
+
+/**
+ * Универсальный фокус-эффект для Android TV (D-Pad) и клавиатуры:
+ * при фокусе подсвечивает элемент оранжевой рамкой и слегка увеличивает масштаб.
+ */
+fun Modifier.tvFocusableItem(
+    shape: Shape = RoundedCornerShape(10.dp),
+    scaleOnFocus: Float = 1.04f,
+    onClick: () -> Unit
+): Modifier = composed {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) scaleOnFocus else 1f,
+        label = "tvFocusScale"
+    )
+    this
+        .scale(scale)
+        .clip(shape)
+        .then(
+            if (focused) {
+                Modifier.border(BorderStroke(2.5.dp, KPTheme.accentOrangeLight), shape)
+            } else {
+                Modifier
+            }
+        )
+        .onFocusChanged { focused = it.isFocused }
+        .focusable()
+        .clickable(onClick = onClick)
+}
