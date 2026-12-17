@@ -65,6 +65,7 @@ import com.local.kinostream.data.VideoLinkConverter
 import com.local.kinostream.data.VoiceoverOption
 import com.local.kinostream.data.VoiceoverStreamOption
 import com.local.kinostream.data.WatchHistoryItem
+import com.local.kinostream.data.extractKinopoiskId
 import com.local.kinostream.services.AutoStreamResolver
 import com.local.kinostream.services.ResolvedStreamLink
 import com.local.kinostream.services.ResolvedVideo
@@ -169,6 +170,8 @@ fun UniversalPlayerScreen(
                 val h = StreamLinkResolver.defaultHeaders(directURL)
                 if (h.size > 1) h else null
             }
+            activeVideo != null && activeVideo.directStreamURL == directURL && activeVideo.streamHeaders != null ->
+                activeVideo.streamHeaders
             activeVideo != null && activeVideo.directStreamURL == directURL && activeVideo.id.startsWith("rt_") ->
                 StreamLinkResolver.defaultHeaders(directURL)
             else -> null
@@ -388,6 +391,8 @@ fun UniversalPlayerScreen(
             request.media.normalizedKey.startsWith("builtin_a") ||
             request.media.genre.lowercase().contains("аниме")
 
+        val kpId = extractKinopoiskId(request.media.normalizedKey, request.media.posterURL)
+
         resolvedVideos = AutoStreamResolver.resolve(
             title = request.media.title,
             originalTitle = request.media.originalTitle,
@@ -399,7 +404,8 @@ fun UniversalPlayerScreen(
             voiceover = currentVoiceoverName,
             preferredSource = activeSourcePreference,
             blockedIds = blocked,
-            normalizedKey = request.media.normalizedKey
+            normalizedKey = request.media.normalizedKey,
+            kinopoiskId = kpId
         )
         isResolving = false
         didCompleteInitialResolve = true

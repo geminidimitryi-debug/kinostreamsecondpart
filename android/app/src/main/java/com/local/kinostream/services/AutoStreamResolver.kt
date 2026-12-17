@@ -4,11 +4,14 @@ import android.net.Uri
 import com.local.kinostream.data.HttpClientProvider
 import com.local.kinostream.data.MediaSourcePreference
 import com.local.kinostream.data.PlayerSettings
+import com.local.kinostream.data.optCleanString
+import com.local.kinostream.data.optNullableString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONObject
 import java.nio.charset.Charset
@@ -23,6 +26,7 @@ data class ResolvedVideo(
     val durationSeconds: Int,
     val embedURL: String,
     val directStreamURL: String?,
+    val streamHeaders: Map<String, String>? = null,
     val score: Int
 ) {
     val formattedDuration: String
@@ -47,7 +51,7 @@ object AutoStreamResolver {
         "озвучка манги", "манга", "manga", "комикс", "аудиокнига", "фанфик", "пародия",
         "все серии", "весь сезон", "полностью сезон", "подряд", "марафон", "сборник",
         "badcomedian", "деконструкция", "стоит ли смотреть", "анализ фильма",
-        "киноклуб", "кинореверсы"
+        "киноклуб", "кинореверсы", "обсуждение", "обсуждаем", "видеоэссе", "киногрехи", "ляпы"
     )
 
     private val foreignRemakeMarkers = listOf(
@@ -58,13 +62,20 @@ object AutoStreamResolver {
         "pandaplay", "twitch", "sites.google.com", "roblox", "роблокс",
         "minecraft", "майнкрафт", "gta", "гта", "геймплей", "gameplay",
         "прохождение", "летсплей", "letsplay", "стрим", "stream",
-        "реакция", "реакции", "разбор", "обзор", "трейлер", "анонс",
-        "нарезка", "лучшие моменты", "пародия", "донат", "промокод",
-        "накрутка", "симулятор", "видеоигр"
+        "реакция", "реакции", "реакц", "разбор", "разбираем", "обзор",
+        "обсуждаем", "обсуждение", "подкаст", "podcast", "видеоэссе", "эссе",
+        "кинообзор", "киноразбор", "деконструкц", "анализ фильма", "кинокритик",
+        "трейлер", "тизер", "анонс", "нарезка", "лучшие моменты", "пародия",
+        "донат", "donate", "boosty", "бусти", "промокод", "сбер", "тинькофф",
+        "накрутка", "симулятор", "видеоигр", "стример", "смотрим фильм",
+        "в реальной жизни", "стоит ли", "объяснение", "пасхалк", "концовк",
+        "грехи", "киноляп", "подписк", "купить билет", "прошиваем гаджет"
     )
 
     private val junkMetadataCategories = listOf(
-        "видеоигр", "игры", "игровые", "киберспорт"
+        "видеоигр", "игры", "игровые", "киберспорт", "авто", "красота",
+        "еда", "кулинария", "ремонт", "строительство", "недвижимость",
+        "финансы", "крипт", "политик", "новости", "обучение", "техника", "гаджет"
     )
 
     private val stopWords = setOf(
@@ -86,6 +97,12 @@ object AutoStreamResolver {
     private val yearRegex = Regex("""(?<!\d)(19\d{2}|20[0-2]\d)(?!\d)""")
     private val vkWebRowRegex = Regex("""href="[^"]*?/video(-?\d+)_(\d+)[^"]*"[^>]*>([^<]{4,140})<""", RegexOption.IGNORE_CASE)
 
+    private sealed interface RuTubeVerifyResult {
+        data class PlayableHLS(val url: String) : RuTubeVerifyResult
+        data object EmbedOnly : RuTubeVerifyResult
+        data object Unavailable : RuTubeVerifyResult
+    }
+
     suspend fun resolve(
         title: String,
         originalTitle: String,
@@ -97,12 +114,17 @@ object AutoStreamResolver {
         voiceover: String,
         preferredSource: MediaSourcePreference = MediaSourcePreference.AUTO,
         blockedIds: Set<String> = emptySet(),
-        normalizedKey: String = ""
+        normalizedKey: String = "",
+        kinopoiskId: Int? = null
     ): List<ResolvedVideo> = withContext(Dispatchers.IO) {
-        resolveTitleSiteOverride(title, originalTitle, season, episode)?.let {
-            return@withContext listOf(it)
+        // 0. Персональный сайт-оверрайд (Бесстыжие, Декстер, Слово пацана)
+        resolveTitleSiteOverride(title, originalTitle, season, episode)?.let { override ->
+            if (!blockedIds.contains(override.id)) {
+                return@withContext listOf(override)
+            }
         }
 
+        // 1. Специализированные источники для аниме (AniLibria + Kodik)
         val specialAnimeVideos = mutableListOf<ResolvedVideo>()
         if (isAnime && preferredSource == MediaSourcePreference.AUTO) {
             val shikiId = if (normalizedKey.startsWith("shiki_")) {
@@ -141,20 +163,47 @@ object AutoStreamResolver {
                 if (!wantsAniLibria && anilibriaFound != null && !blockedIds.contains(anilibriaFound.id)) {
                     specialAnimeVideos.add(anilibriaFound)
                 }
-
-                if (specialAnimeVideos.isNotEmpty() && (wantsAniLibria || kodikFound.isNotEmpty())) {
-                    return@coroutineScope
-                }
             }
 
             val wantsAniLibria = voiceover.lowercase().contains("anilibria")
             if (specialAnimeVideos.isNotEmpty() &&
-                (wantsAniLibria || specialAnimeVideos.any { it.id.startsWith("kodik_") })
+                (wantsAniLibria || specialAnimeVideos.any { it.id.startsWith("kodik_") || it.id.startsWith("anilibria_") })
             ) {
                 return@withContext specialAnimeVideos.take(8)
             }
         }
 
+        // 1.5. Прямой Kinopoisk-источник (для встроенных фильмов/сериалов и результатов KP при Авто-источнике)
+        if (kinopoiskId != null && preferredSource == MediaSourcePreference.AUTO) {
+            val dxId = "dx_${kinopoiskId}_${season}_$episode"
+            if (!blockedIds.contains(dxId)) {
+                val dxUrl = if (isSeries) {
+                    "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                } else {
+                    "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                }
+                val resolved = withTimeoutOrNull(15_000L) {
+                    StreamLinkResolver.resolve(dxUrl, season = season, episode = episode)
+                }
+                if (resolved != null) {
+                    val epLabel = if (isSeries) " — С$season Э$episode" else ""
+                    return@withContext listOf(
+                        ResolvedVideo(
+                            id = dxId,
+                            sourceName = "Прямой поток (HLS)",
+                            title = "$title$epLabel",
+                            durationSeconds = if (isSeries) 2700 else 6600,
+                            embedURL = dxUrl,
+                            directStreamURL = resolved.url,
+                            streamHeaders = resolved.headers,
+                            score = 450
+                        )
+                    )
+                }
+            }
+        }
+
+        // 2. Поиск по RuTube и VK Видео
         val durationRange: IntRange = when {
             isAnime && isSeries -> 900..2700
             isSeries -> 1100..5400
@@ -201,27 +250,32 @@ object AutoStreamResolver {
             blockedIds = blockedIds
         )
 
-        val topStrict = strictResults.take(4)
-        val enrichedStrict = coroutineScope {
+        // Проверяем топ-8 кандидатов RuTube на реальную воспроизводимость (убираем платные PREMIER/DRM/недоступные!)
+        val topStrict = strictResults.take(8)
+        val restStrict = strictResults.drop(8)
+        val enrichedTop = coroutineScope {
             topStrict.map { video ->
                 async {
                     if (video.id.startsWith("rt_")) {
                         val rtId = video.id.removePrefix("rt_")
-                        val hls = fetchVerifiedRuTubeHLS(rtId)
-                        if (hls != null) {
-                            return@async video.copy(
+                        when (val status = verifyAndEnrichRuTubeCandidate(rtId)) {
+                            is RuTubeVerifyResult.PlayableHLS -> video.copy(
                                 sourceName = "RuTube (Нативный HLS)",
-                                directStreamURL = hls,
-                                score = video.score + 20
+                                directStreamURL = status.url,
+                                streamHeaders = StreamLinkResolver.defaultHeaders(status.url),
+                                score = video.score + 25
                             )
+                            RuTubeVerifyResult.EmbedOnly -> video
+                            RuTubeVerifyResult.Unavailable -> null
                         }
+                    } else {
+                        video
                     }
-                    video
                 }
-            }.awaitAll()
+            }.awaitAll().filterNotNull()
         }
 
-        val combined = (specialAnimeVideos + enrichedStrict).sortedWith(
+        val combined = (specialAnimeVideos + enrichedTop + restStrict).sortedWith(
             compareByDescending<ResolvedVideo> { it.score }
                 .thenByDescending { it.durationSeconds }
         )
@@ -448,7 +502,7 @@ object AutoStreamResolver {
             }
 
             val parsed = extractSeasonAndEpisode(normTitle)
-            var score = titleScore + yearBonus
+            var score = titleScore + yearBonus + item.score
 
             if (isSeries) {
                 if (parsed.second != setOf(episode)) continue
@@ -462,6 +516,10 @@ object AutoStreamResolver {
                 }
             } else {
                 if (parsed.second.isNotEmpty() || parsed.first.isNotEmpty()) continue
+                // Короткие ролики (<76 мин) без слова «фильм»/«hd» часто оказываются подкастами
+                if (item.durationSeconds in 1..4560 && !normTitle.contains("фильм") && !normTitle.contains("hd")) {
+                    score -= 30
+                }
             }
 
             if (voWords.isNotEmpty() && voWords.any { normTitle.contains(it) }) {
@@ -495,6 +553,16 @@ object AutoStreamResolver {
     private fun matchTitle(videoNormTitle: String, expectedTitle: String): Pair<Boolean, Int> {
         val expectedNorm = normalize(expectedTitle).trim()
         if (expectedNorm.isEmpty()) return false to 0
+
+        // Особый случай вроде «1+1»: токенизация превращает «1+1» в ["1", "1"],
+        // из-за чего совпадают посторонние фильмы с цифрой «1» (например «Один дома 1»).
+        if (expectedNorm == "1+1") {
+            val matched = videoNormTitle.contains("1+1") ||
+                videoNormTitle.contains("1 + 1") ||
+                videoNormTitle.contains("один плюс один") ||
+                videoNormTitle.contains("неприкасаемые")
+            return if (matched) true to 100 else false to 0
+        }
 
         val videoTokens = tokenize(videoNormTitle)
         val expectedTokens = significantTokens(expectedNorm)
@@ -609,13 +677,13 @@ object AutoStreamResolver {
 
                 for (i in 0 until results.length()) {
                     val item = results.optJSONObject(i) ?: continue
-                    val id = item.optString("id")
-                    val title = item.optString("title")
+                    val id = item.optCleanString("id")
+                    val title = item.optCleanString("title")
                     if (id.isEmpty() || title.isEmpty()) continue
 
-                    val authorName = item.optJSONObject("author")?.optString("name").orEmpty()
-                    val categoryName = item.optJSONObject("category")?.optString("name").orEmpty()
-                    val description = item.optString("description")
+                    val authorName = item.optJSONObject("author")?.optCleanString("name").orEmpty()
+                    val categoryName = item.optJSONObject("category")?.optCleanString("name").orEmpty()
+                    val description = item.optCleanString("description")
 
                     val normalizedCategory = normalize(categoryName)
                     if (junkMetadataCategories.any { normalizedCategory.contains(it) }) continue
@@ -626,8 +694,13 @@ object AutoStreamResolver {
                     val normalizedTitle = normalize(title)
                     if (junkKeywords.any { normalizedTitle.contains(it) }) continue
 
-                    val rawEmbed = item.optString("embed_url").ifEmpty { "https://rutube.ru/play/embed/$id" }
+                    val rawEmbed = item.optNullableString("embed_url") ?: "https://rutube.ru/play/embed/$id"
                     val duration = item.optInt("duration", 0)
+                    val categoryBonus = when {
+                        normalizedCategory.contains("фильм") || normalizedCategory.contains("сериал") -> 20
+                        normalizedCategory.contains("разн") -> -10
+                        else -> 0
+                    }
 
                     out.add(
                         ResolvedVideo(
@@ -637,7 +710,7 @@ object AutoStreamResolver {
                             durationSeconds = duration,
                             embedURL = rawEmbed,
                             directStreamURL = null,
-                            score = 0
+                            score = categoryBonus
                         )
                     )
                 }
@@ -646,7 +719,7 @@ object AutoStreamResolver {
         }.getOrElse { emptyList() }
     }
 
-    private fun fetchVerifiedRuTubeHLS(videoId: String): String? {
+    private fun verifyAndEnrichRuTubeCandidate(videoId: String): RuTubeVerifyResult {
         val url = "https://rutube.ru/api/play/options/$videoId/?format=json&no_404=true"
         val req = Request.Builder()
             .url(url)
@@ -658,13 +731,34 @@ object AutoStreamResolver {
             .readTimeout(6, TimeUnit.SECONDS)
             .build()
 
-        val m3u8Url = runCatching {
+        val root = runCatching {
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val root = JSONObject(resp.body?.string().orEmpty())
-                root.optJSONObject("video_balancer")?.optString("m3u8")?.takeIf { it.startsWith("http") }
+                if (resp.code == 244 || resp.code == 403 || resp.code == 404 || resp.code == 451) {
+                    return RuTubeVerifyResult.Unavailable
+                }
+                if (!resp.isSuccessful) return RuTubeVerifyResult.EmbedOnly
+                JSONObject(resp.body?.string().orEmpty())
             }
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: return RuTubeVerifyResult.EmbedOnly
+
+        val aclAllowed = root.optJSONObject("acl_access")?.optBoolean("allowed", true) ?: true
+        if (!aclAllowed) return RuTubeVerifyResult.Unavailable
+        if (root.has("drm_info") && !root.isNull("drm_info")) return RuTubeVerifyResult.Unavailable
+
+        val detail = root.optJSONObject("detail")
+        if (detail != null) {
+            val detailType = detail.optCleanString("type").lowercase()
+            val detailName = detail.optCleanString("name").lowercase()
+            if (detailType.contains("subscription") || detailName.contains("подписк") || detailName.contains("premier")) {
+                return RuTubeVerifyResult.Unavailable
+            }
+        }
+
+        val balancer = root.optJSONObject("video_balancer")
+        val m3u8Url = balancer?.optNullableString("m3u8") ?: balancer?.optNullableString("hls")
+        if (m3u8Url == null || !m3u8Url.startsWith("http")) {
+            return RuTubeVerifyResult.EmbedOnly
+        }
 
         val checkReq = Request.Builder()
             .url(m3u8Url)
@@ -672,13 +766,15 @@ object AutoStreamResolver {
             .header("Referer", "https://rutube.ru/")
             .build()
 
-        return runCatching {
+        val verified = runCatching {
             client.newCall(checkReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
+                if (!resp.isSuccessful) return@use false
                 val text = resp.body?.string().orEmpty()
-                if (text.contains("#EXTM3U")) m3u8Url else null
+                text.contains("#EXTM3U")
             }
-        }.getOrNull()
+        }.getOrDefault(false)
+
+        return if (verified) RuTubeVerifyResult.PlayableHLS(m3u8Url) else RuTubeVerifyResult.EmbedOnly
     }
 
     // MARK: - VK Video API + Публичный веб-поиск
@@ -700,10 +796,12 @@ object AutoStreamResolver {
                 val out = mutableListOf<ResolvedVideo>()
                 for (i in 0 until items.length()) {
                     val item = items.optJSONObject(i) ?: continue
-                    val playerStr = item.optString("player")
+                    val playerStr = item.optCleanString("player")
                     if (!playerStr.startsWith("http")) continue
                     val id = item.optInt("id")
-                    val title = item.optString("title").ifEmpty { query }
+                    val title = item.optNullableString("title") ?: query
+                    val desc = item.optCleanString("description")
+                    if (junkMetadataKeywords.any { normalize(desc).contains(it) }) continue
                     val dur = item.optInt("duration", 0)
                     out.add(
                         ResolvedVideo(

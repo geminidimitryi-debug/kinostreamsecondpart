@@ -318,20 +318,43 @@ object StreamLinkResolver {
             uri.getQueryParameter("episode")?.toIntOrNull()?.takeIf { it > 0 }?.let { targetEpisode = it }
         }
 
-        val req = Request.Builder()
-            .url(embedURL)
-            .header("User-Agent", MOBILE_USER_AGENT)
-            .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
-            .header("Referer", referer ?: embedURL)
-            .build()
+        // api.datavex.ws периодически отвечает 422/429/5xx с пустым телом при нагрузке —
+        // делаем несколько попыток с короткой паузой, чтобы не терять источник.
+        var raw = ""
+        for (attempt in 0 until 3) {
+            val req = Request.Builder()
+                .url(embedURL)
+                .header("User-Agent", MOBILE_USER_AGENT)
+                .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
+                .header("Referer", referer ?: embedURL)
+                .build()
 
-        val raw = runCatching {
-            HttpClientProvider.client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use ""
-                val bytes = resp.body?.bytes() ?: return@use ""
-                decodeBody(bytes, resp.header("Content-Type"))
+            val result = runCatching {
+                HttpClientProvider.client.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    if (code !in 200..299) return@use code to ""
+                    val bytes = resp.body?.bytes() ?: return@use code to ""
+                    code to decodeBody(bytes, resp.header("Content-Type"))
+                }
+            }.getOrNull()
+
+            if (result != null) {
+                val (code, body) = result
+                if (body.isNotEmpty()) {
+                    raw = body
+                    break
+                }
+                val retryable = code == 422 || code == 429 || code == 408 || code in 500..599
+                if (!retryable) break
             }
-        }.getOrDefault("")
+            if (attempt < 2) {
+                try {
+                    Thread.sleep(300L * (attempt + 1))
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
 
         if (raw.isEmpty()) return null
 

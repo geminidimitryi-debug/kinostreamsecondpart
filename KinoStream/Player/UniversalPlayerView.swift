@@ -155,6 +155,9 @@ struct UniversalPlayerView: View {
             let headers = StreamLinkResolver.defaultHeaders(for: directURL)
             return headers.count > 1 ? headers : nil
         }
+        if let video = activeVideo, video.directStreamURL == directURL, let customHeaders = video.streamHeaders {
+            return customHeaders
+        }
         if let video = activeVideo, video.directStreamURL == directURL, video.id.hasPrefix("rt_") {
             return StreamLinkResolver.defaultHeaders(for: directURL)
         }
@@ -707,11 +710,26 @@ struct UniversalPlayerView: View {
             voiceover: currentVoiceoverName,
             preferredSource: activeSourcePreference,
             blockedIds: blocked,
-            normalizedKey: request.media.normalizedKey
+            normalizedKey: request.media.normalizedKey,
+            kinopoiskId: extractKinopoiskId(from: request.media)
         )
 
         isResolving = false
         didCompleteInitialResolve = true
+    }
+
+    private func extractKinopoiskId(from media: MediaSearchResult) -> Int? {
+        if media.normalizedKey.hasPrefix("kp_"),
+           let id = Int(media.normalizedKey.dropFirst(3)) {
+            return id
+        }
+        if let posterStr = media.posterURL?.absoluteString,
+           let regex = try? NSRegularExpression(pattern: #"/kp/(\d+)\.(?:jpg|jpeg|png|webp)"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: posterStr, range: NSRange(posterStr.startIndex..., in: posterStr)),
+           let r = Range(match.range(at: 1), in: posterStr) {
+            return Int(posterStr[r])
+        }
+        return nil
     }
 
     private func handleProgressUpdate(current: Double, duration: Double) {

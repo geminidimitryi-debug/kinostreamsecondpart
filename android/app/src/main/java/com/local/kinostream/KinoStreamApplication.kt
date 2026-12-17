@@ -9,6 +9,9 @@ import com.local.kinostream.data.HttpClientProvider
 import com.local.kinostream.data.KinoDatabase
 import com.local.kinostream.data.PlayerSettings
 import com.local.kinostream.data.SearchHistoryStore
+import okhttp3.Dispatcher
+import okhttp3.Response
+import java.io.IOException
 
 class KinoStreamApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
@@ -19,12 +22,42 @@ class KinoStreamApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 48
+            maxRequestsPerHost = 12
+        }
+
         val imageClient = HttpClientProvider.client.newBuilder()
+            .dispatcher(dispatcher)
+            .retryOnConnectionFailure(true)
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
+                val request = chain.request().newBuilder()
                     .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+                    .header("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
                     .build()
-                chain.proceed(req)
+
+                var attempt = 0
+                var lastError: IOException? = null
+                while (attempt < 3) {
+                    try {
+                        val response: Response = chain.proceed(request)
+                        if (response.isSuccessful || response.code !in listOf(429, 500, 502, 503, 504)) {
+                            return@addInterceptor response
+                        }
+                        response.close()
+                    } catch (e: IOException) {
+                        lastError = e
+                    }
+                    attempt++
+                    if (attempt < 3) {
+                        try {
+                            Thread.sleep(250L * attempt)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+                throw lastError ?: IOException("Image request failed")
             }
             .build()
 

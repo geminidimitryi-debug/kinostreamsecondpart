@@ -7,6 +7,7 @@ struct ResolvedVideo: Identifiable, Hashable, Sendable {
     let durationSeconds: Int
     let embedURL: URL
     let directStreamURL: URL?
+    var streamHeaders: [String: String]? = nil
     let score: Int
 
     var formattedDuration: String {
@@ -33,7 +34,7 @@ enum AutoStreamResolver {
         "озвучка манги", "манга", "manga", "комикс", "аудиокнига", "фанфик", "пародия",
         "все серии", "весь сезон", "полностью сезон", "подряд", "марафон", "сборник",
         "badcomedian", "деконструкция", "стоит ли смотреть", "анализ фильма",
-        "киноклуб", "кинореверсы"
+        "киноклуб", "кинореверсы", "обсуждение", "обсуждаем", "видеоэссе", "киногрехи", "ляпы"
     ]
 
     private static let foreignRemakeMarkers: [String] = [
@@ -41,18 +42,24 @@ enum AutoStreamResolver {
     ]
 
     /// Признаки игровых/рекламных/обзорных роликов в канале и описании RuTube.
-    /// Например, «Слово пацана 1 серия» от игрового канала с ссылкой на сторонний сайт.
     private static let junkMetadataKeywords: [String] = [
         "pandaplay", "twitch", "sites.google.com", "roblox", "роблокс",
         "minecraft", "майнкрафт", "gta", "гта", "геймплей", "gameplay",
         "прохождение", "летсплей", "letsplay", "стрим", "stream",
-        "реакция", "реакции", "разбор", "обзор", "трейлер", "анонс",
-        "нарезка", "лучшие моменты", "пародия", "донат", "промокод",
-        "накрутка", "симулятор", "видеоигр"
+        "реакция", "реакции", "реакц", "разбор", "разбираем", "обзор",
+        "обсуждаем", "обсуждение", "подкаст", "podcast", "видеоэссе", "эссе",
+        "кинообзор", "киноразбор", "деконструкц", "анализ фильма", "кинокритик",
+        "трейлер", "тизер", "анонс", "нарезка", "лучшие моменты", "пародия",
+        "донат", "donate", "boosty", "бусти", "промокод", "сбер", "тинькофф",
+        "накрутка", "симулятор", "видеоигр", "стример", "смотрим фильм",
+        "в реальной жизни", "стоит ли", "объяснение", "пасхалк", "концовк",
+        "грехи", "киноляп", "подписк", "купить билет", "прошиваем гаджет"
     ]
 
     private static let junkMetadataCategories: [String] = [
-        "видеоигр", "игры", "игровые", "киберспорт"
+        "видеоигр", "игры", "игровые", "киберспорт", "авто", "красота",
+        "еда", "кулинария", "ремонт", "строительство", "недвижимость",
+        "финансы", "крипт", "политик", "новости", "обучение", "техника", "гаджет"
     ]
 
     private static let stopWords: Set<String> = [
@@ -108,7 +115,8 @@ enum AutoStreamResolver {
         voiceover: String,
         preferredSource: MediaSourcePreference = .auto,
         blockedIds: Set<String> = [],
-        normalizedKey: String = ""
+        normalizedKey: String = "",
+        kinopoiskId: Int? = nil
     ) async -> [ResolvedVideo] {
 
         // 0. Проверяем персональный сайт для конкретного сериала (например, «Бесстыжие»)
@@ -117,7 +125,7 @@ enum AutoStreamResolver {
             originalTitle: originalTitle,
             season: season,
             episode: episode
-        ) {
+        ), !blockedIds.contains(customSiteVideo.id) {
             return [customSiteVideo]
         }
 
@@ -156,6 +164,32 @@ enum AutoStreamResolver {
 
             if !specialAnimeVideos.isEmpty && (wantsAniLibria || !kodikFound.isEmpty) {
                 return Array(specialAnimeVideos.prefix(8))
+            }
+        }
+
+        // 1.5. Прямой Kinopoisk-источник (для фильмов/сериалов с известным kpId)
+        if let kpId = kinopoiskId, preferredSource == .auto {
+            let dxId = "dx_\(kpId)_\(season)_\(episode)"
+            if !blockedIds.contains(dxId) {
+                let dxStr = isSeries
+                    ? "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&season=\(season)&episode=\(episode)&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                    : "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                if let dxURL = URL(string: dxStr),
+                   let resolved = await StreamLinkResolver.resolve(url: dxURL, season: season, episode: episode) {
+                    let epLabel = isSeries ? " — С\(season) Э\(episode)" : ""
+                    return [
+                        ResolvedVideo(
+                            id: dxId,
+                            sourceName: "Прямой поток (HLS)",
+                            title: "\(title)\(epLabel)",
+                            durationSeconds: isSeries ? 2700 : 6600,
+                            embedURL: dxURL,
+                            directStreamURL: resolved.url,
+                            streamHeaders: resolved.headers,
+                            score: 450
+                        )
+                    ]
+                }
             }
         }
 
@@ -213,15 +247,17 @@ enum AutoStreamResolver {
             blockedIds: blockedIds
         )
 
-        // Пробуем достать проверенный прямой HLS-поток (.m3u8) с RuTube API
-        let topStrict = Array(strictResults.prefix(4))
+        // Проверяем топ-8 кандидатов на воспроизводимость и достаём прямой HLS (.m3u8), отсекая платные подписки PREMIER/DRM
+        let topStrict = Array(strictResults.prefix(8))
+        let restStrict = Array(strictResults.dropFirst(8))
         var enrichedStrict: [ResolvedVideo] = []
-        await withTaskGroup(of: ResolvedVideo.self) { group in
+        await withTaskGroup(of: ResolvedVideo?.self) { group in
             for video in topStrict {
                 group.addTask {
                     if video.id.hasPrefix("rt_") {
                         let rtId = String(video.id.dropFirst(3))
-                        if let hls = await fetchVerifiedRuTubeHLS(videoId: rtId) {
+                        switch await verifyAndEnrichRuTube(videoId: rtId) {
+                        case .playableHLS(let hls):
                             return ResolvedVideo(
                                 id: video.id,
                                 sourceName: "RuTube (Нативный HLS)",
@@ -229,19 +265,24 @@ enum AutoStreamResolver {
                                 durationSeconds: video.durationSeconds,
                                 embedURL: video.embedURL,
                                 directStreamURL: hls,
-                                score: video.score + 20
+                                streamHeaders: StreamLinkResolver.defaultHeaders(for: hls),
+                                score: video.score + 25
                             )
+                        case .embedOnly:
+                            return video
+                        case .unavailable:
+                            return nil
                         }
                     }
                     return video
                 }
             }
             for await item in group {
-                enrichedStrict.append(item)
+                if let item { enrichedStrict.append(item) }
             }
         }
 
-        var combined = specialAnimeVideos + enrichedStrict
+        var combined = specialAnimeVideos + enrichedStrict + restStrict
         combined.sort { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             return lhs.durationSeconds > rhs.durationSeconds
@@ -489,7 +530,7 @@ enum AutoStreamResolver {
             }
 
             let parsed = extractSeasonAndEpisode(from: normTitle)
-            var score = titleScore + yearBonus
+            var score = titleScore + yearBonus + item.score
 
             if isSeries {
                 guard parsed.episodes == [episode] else { continue }
@@ -504,6 +545,10 @@ enum AutoStreamResolver {
                 }
             } else {
                 if !parsed.episodes.isEmpty || !parsed.seasons.isEmpty { continue }
+                if item.durationSeconds > 0 && item.durationSeconds <= 4560 &&
+                    !normTitle.contains("фильм") && !normTitle.contains("hd") {
+                    score -= 30
+                }
             }
 
             if !voWords.isEmpty && voWords.contains(where: { normTitle.contains($0) }) {
@@ -552,6 +597,14 @@ enum AutoStreamResolver {
     private static func matchTitle(videoNormTitle: String, expectedTitle: String) -> (matched: Bool, score: Int) {
         let expectedNorm = normalize(expectedTitle).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !expectedNorm.isEmpty else { return (false, 0) }
+
+        if expectedNorm == "1+1" {
+            let matched = videoNormTitle.contains("1+1")
+                || videoNormTitle.contains("1 + 1")
+                || videoNormTitle.contains("один плюс один")
+                || videoNormTitle.contains("неприкасаемые")
+            return matched ? (true, 100) : (false, 0)
+        }
 
         let videoTokens = tokenize(videoNormTitle)
         let expectedTokens = significantTokens(from: expectedNorm)
@@ -716,6 +769,14 @@ enum AutoStreamResolver {
 
                 let rawEmbed = item.embed_url ?? "https://rutube.ru/play/embed/\(item.id)"
                 guard let embedURL = URL(string: rawEmbed) else { return nil }
+                let categoryBonus: Int
+                if normalizedCategory.contains("фильм") || normalizedCategory.contains("сериал") {
+                    categoryBonus = 20
+                } else if normalizedCategory.contains("разн") {
+                    categoryBonus = -10
+                } else {
+                    categoryBonus = 0
+                }
                 return ResolvedVideo(
                     id: "rt_\(item.id)",
                     sourceName: "RuTube",
@@ -723,7 +784,7 @@ enum AutoStreamResolver {
                     durationSeconds: item.duration ?? 0,
                     embedURL: embedURL,
                     directStreamURL: nil,
-                    score: 0
+                    score: categoryBonus
                 )
             }
         } catch {
@@ -731,10 +792,16 @@ enum AutoStreamResolver {
         }
     }
 
-    /// Получает прямую ссылку .m3u8 через RuTube play/options и проверяет, что поток реально отдаёт #EXTM3U
-    private static func fetchVerifiedRuTubeHLS(videoId: String) async -> URL? {
+    private enum RuTubeVerifyResult {
+        case playableHLS(URL)
+        case embedOnly
+        case unavailable
+    }
+
+    /// Проверяет доступность ролика (отсекает платные подписки PREMIER/DRM) и достаёт прямой .m3u8
+    private static func verifyAndEnrichRuTube(videoId: String) async -> RuTubeVerifyResult {
         guard let url = URL(string: "https://rutube.ru/api/play/options/\(videoId)/?format=json&no_404=true") else {
-            return nil
+            return .embedOnly
         }
 
         var req = URLRequest(url: url)
@@ -742,27 +809,52 @@ enum AutoStreamResolver {
         req.setValue("https://rutube.ru/", forHTTPHeaderField: "Referer")
         req.timeoutInterval = 6
 
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let balancer = root["video_balancer"] as? [String: Any],
-              let m3u8Str = balancer["m3u8"] as? String,
+        guard let (data, response) = try? await URLSession.shared.data(for: req) else {
+            return .embedOnly
+        }
+        if let http = response as? HTTPURLResponse,
+           http.statusCode == 244 || http.statusCode == 403 || http.statusCode == 404 || http.statusCode == 451 {
+            return .unavailable
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .embedOnly
+        }
+
+        if let acl = root["acl_access"] as? [String: Any],
+           let allowed = acl["allowed"] as? Bool,
+           !allowed {
+            return .unavailable
+        }
+        if root["drm_info"] != nil && !(root["drm_info"] is NSNull) {
+            return .unavailable
+        }
+        if let detail = root["detail"] as? [String: Any] {
+            let dType = (detail["type"] as? String ?? "").lowercased()
+            let dName = (detail["name"] as? String ?? "").lowercased()
+            if dType.contains("subscription") || dName.contains("подписк") || dName.contains("premier") {
+                return .unavailable
+            }
+        }
+
+        guard let balancer = root["video_balancer"] as? [String: Any],
+              let m3u8Str = (balancer["m3u8"] as? String) ?? (balancer["hls"] as? String),
               let m3u8URL = URL(string: m3u8Str) else {
-            return nil
+            return .embedOnly
         }
 
         var checkReq = URLRequest(url: m3u8URL)
         checkReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         checkReq.setValue("https://rutube.ru/", forHTTPHeaderField: "Referer")
         checkReq.timeoutInterval = 5
-        guard let (m3u8Data, response) = try? await URLSession.shared.data(for: checkReq),
-              let http = response as? HTTPURLResponse,
+        guard let (m3u8Data, checkResp) = try? await URLSession.shared.data(for: checkReq),
+              let http = checkResp as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
               let text = String(data: m3u8Data, encoding: .utf8),
               text.contains("#EXTM3U") else {
-            return nil
+            return .embedOnly
         }
 
-        return m3u8URL
+        return .playableHLS(m3u8URL)
     }
 
     // MARK: - VK Video API + Публичный веб-поиск без токена

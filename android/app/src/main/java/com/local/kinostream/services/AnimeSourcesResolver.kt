@@ -3,6 +3,8 @@ package com.local.kinostream.services
 import android.net.Uri
 import com.local.kinostream.data.HttpClientProvider
 import com.local.kinostream.data.PlayerSettings
+import com.local.kinostream.data.optCleanString
+import com.local.kinostream.data.optNullableString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -75,20 +77,20 @@ object AnimeSourcesResolver {
 
                 for (i in 0 until results.length()) {
                     val item = results.optJSONObject(i) ?: continue
-                    val id = item.optString("id")
-                    val itemTitle = item.optString("title")
-                    val studio = item.optJSONObject("translation")?.optString("title")?.ifEmpty { "Kodik" } ?: "Kodik"
-                    var linkStr = item.optString("link")
+                    val id = item.optCleanString("id")
+                    val itemTitle = item.optCleanString("title")
+                    val studio = item.optJSONObject("translation")?.optNullableString("title") ?: "Kodik"
+                    var linkStr = item.optCleanString("link")
 
                     val seasonsObj = item.optJSONObject("seasons")
                     val seasonEps = seasonsObj?.optJSONObject(season.toString())?.optJSONObject("episodes")
-                    val epLink = seasonEps?.optString(episode.toString()).orEmpty()
+                    val epLink = seasonEps?.optCleanString(episode.toString()).orEmpty()
                     if (epLink.isNotEmpty()) {
                         linkStr = epLink
                     } else if (season == 1 && seasonsObj != null) {
                         val firstKey = seasonsObj.keys().asSequence().firstOrNull()
                         val firstEps = firstKey?.let { seasonsObj.optJSONObject(it)?.optJSONObject("episodes") }
-                        val firstEpLink = firstEps?.optString(episode.toString()).orEmpty()
+                        val firstEpLink = firstEps?.optCleanString(episode.toString()).orEmpty()
                         if (firstEpLink.isNotEmpty()) {
                             linkStr = firstEpLink
                         }
@@ -149,9 +151,16 @@ object AnimeSourcesResolver {
             .build()
 
         val releases = runCatching {
-            client.newCall(Request.Builder().url(searchUrl).build()).execute().use { resp ->
+            client.newCall(
+                Request.Builder()
+                    .url(searchUrl)
+                    .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+                    .build()
+            ).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
-                val arr = JSONArray(resp.body?.string().orEmpty())
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (!body.startsWith("[")) return@use emptyList()
+                val arr = JSONArray(body)
                 (0 until arr.length()).mapNotNull { idx ->
                     val o = arr.optJSONObject(idx) ?: return@mapNotNull null
                     val nameObj = o.optJSONObject("name")
@@ -159,9 +168,9 @@ object AnimeSourcesResolver {
                     ReleaseSummary(
                         id = o.optInt("id"),
                         year = yearVal,
-                        typeValue = o.optJSONObject("type")?.optString("value").orEmpty(),
-                        mainName = nameObj?.optString("main").orEmpty(),
-                        englishName = nameObj?.optString("english").orEmpty()
+                        typeValue = o.optJSONObject("type")?.optCleanString("value").orEmpty(),
+                        mainName = nameObj?.optCleanString("main").orEmpty(),
+                        englishName = nameObj?.optCleanString("english").orEmpty()
                     )
                 }
             }
@@ -204,7 +213,12 @@ object AnimeSourcesResolver {
 
         val detailUrl = "https://anilibria.top/api/v1/anime/releases/${chosen.id}"
         return runCatching {
-            client.newCall(Request.Builder().url(detailUrl).build()).execute().use { resp ->
+            client.newCall(
+                Request.Builder()
+                    .url(detailUrl)
+                    .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+                    .build()
+            ).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val detail = JSONObject(resp.body?.string().orEmpty())
                 val eps = detail.optJSONArray("episodes") ?: return@use null
@@ -219,13 +233,15 @@ object AnimeSourcesResolver {
                     }
                 }
                 val ep = targetEp ?: return@use null
-                val rawStream = ep.optString("hls_1080").ifEmpty {
-                    ep.optString("hls_720").ifEmpty { ep.optString("hls_480") }
-                }
-                if (rawStream.isEmpty()) return@use null
+                val rawStream = ep.optNullableString("hls_1080")
+                    ?: ep.optNullableString("hls_720")
+                    ?: ep.optNullableString("hls_480")
+                    ?: return@use null
 
-                val releaseTitle = detail.optJSONObject("name")?.optString("main")?.ifEmpty { query } ?: query
-                val epNameRaw = ep.optString("name")
+                if (!rawStream.startsWith("http")) return@use null
+
+                val releaseTitle = detail.optJSONObject("name")?.optNullableString("main") ?: query
+                val epNameRaw = ep.optCleanString("name")
                 val epName = if (epNameRaw.isNotEmpty()) " — $epNameRaw" else ""
                 val dur = if (ep.has("duration") && !ep.isNull("duration")) ep.optInt("duration") else 1440
 
@@ -236,6 +252,7 @@ object AnimeSourcesResolver {
                     durationSeconds = dur,
                     embedURL = rawStream,
                     directStreamURL = rawStream,
+                    streamHeaders = mapOf("User-Agent" to HttpClientProvider.MOBILE_USER_AGENT),
                     score = 350
                 )
             }

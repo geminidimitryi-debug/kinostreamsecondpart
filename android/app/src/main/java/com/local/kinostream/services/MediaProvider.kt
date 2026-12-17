@@ -12,6 +12,9 @@ import com.local.kinostream.data.MediaShelf
 import com.local.kinostream.data.PlayerSettings
 import com.local.kinostream.data.SeasonOption
 import com.local.kinostream.data.VoiceoverOption
+import com.local.kinostream.data.optCleanString
+import com.local.kinostream.data.optNullableString
+import com.local.kinostream.data.optSafeDouble
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -182,30 +185,25 @@ object SearchAggregator {
             if (tmdbShelves.isNotEmpty()) return@withContext tmdbShelves
         }
 
-        val builtInShelves = BuiltInSeriesCatalog.shelves()
-        val allShows = runCatching { TVMazeClient.fetchTopCatalog() }.getOrDefault(emptyList())
-        if (allShows.isEmpty()) return@withContext builtInShelves
-
-        val existingKeys = BuiltInSeriesCatalog.allSeries.map { it.title.lowercase() }.toSet()
-        val extraShows = allShows.filter { !existingKeys.contains(it.title.lowercase()) }
-        if (extraShows.isEmpty()) return@withContext builtInShelves
-
-        val extraShelf = MediaShelf("s_tvmaze_more", "Ещё популярные сериалы", extraShows.take(20))
-        builtInShelves + extraShelf
+        // Только проверенный встроенный каталог: у каждого сериала есть точный Kinopoisk ID,
+        // поэтому любой сериал с главного экрана гарантированно запускается через прямой HLS-источник
+        // (TVMaze-сериалы без KP ID уходили в поиск RuTube и часто не находились).
+        BuiltInSeriesCatalog.shelves()
     }
 
     private suspend fun loadAnimeShelves(): Pair<List<MediaShelf>, Map<String, Int>> = withContext(Dispatchers.IO) {
         val bestAnimeQueries = listOf(
-            "Атака титанов", "Тетрадь смерти", "Стальной алхимик", "Охотник х Охотник",
-            "Магическая битва", "Клинок, рассекающий демонов", "Человек-бензопила", "Блич",
-            "Код Гиас", "Врата Штейна", "Токийский гуль", "Ванпанчмен",
+            "Обещанный Неверленд", "Стальной алхимик", "Хантер х Хантер",
+            "Магическая битва", "Клинок, рассекающий демонов", "Блич",
+            "Код Гиас", "Врата Штейна", "Токийский Гуль", "Ванпанчмен",
             "Невероятные приключения ДжоДжо", "Провожающая в последний путь Фрирен",
             "Поднятие уровня в одиночку", "Сага о Винланде", "Моб Психо 100",
-            "Доктор Стоун", "Реинкарнация безработного", "Вайолет Эвергарден"
+            "Доктор Стоун", "Виолетта Эвергарден", "Киберпанк: Бегущие по краю"
         )
         val sportsAnimeQueries = listOf(
-            "Волейбол", "Синяя тюрьма", "Баскетбол Куроко", "Первый шаг", "Ао Аси",
-            "Бег по ветру", "Юрий на льду", "На скейте в бесконечность", "Пинг-понг", "Медалистка"
+            "Волейбол", "Аой Ашито",
+            "Скейт: Бесконечность", "Мегалобокс", "Медалистка",
+            "Принц страйда", "Бакуман"
         )
 
         coroutineScope {
@@ -217,10 +215,13 @@ object SearchAggregator {
             val sportsDeferred = async { AniLibriaCatalogClient.fetchCurated(sportsAnimeQueries) }
 
             val (latestItems, latestCounts) = latestDeferred.await()
-            val (bestItems, bestCounts) = bestDeferred.await()
+            val (bestItemsRaw, bestCounts) = bestDeferred.await()
             val (sportsItems, sportsCounts) = sportsDeferred.await()
 
+            val bestItems = bestItemsRaw.distinctBy { it.normalizedKey }
+
             val counts = mutableMapOf<String, Int>()
+            counts.putAll(BuiltInAnimeCatalog.episodeCounts)
             counts.putAll(latestCounts)
             counts.putAll(sportsCounts)
             counts.putAll(bestCounts)
@@ -558,16 +559,16 @@ private object MoviePosterResolver {
         coroutineScope {
             rawList.mapIndexed { idx, item ->
                 async {
-                    val origTitle = item.optString("trackName")
+                    val origTitle = item.optCleanString("trackName")
                     if (origTitle.isEmpty()) return@async idx to null
                     val ruTitle = RussianTextHelper.translateToRussian(origTitle)
-                    val rawDesc = item.optString("longDescription").ifEmpty { item.optString("shortDescription") }
+                    val rawDesc = item.optNullableString("longDescription") ?: item.optCleanString("shortDescription")
                     val ruDesc = if (rawDesc.isEmpty()) "Описание отсутствует." else RussianTextHelper.translateToRussian(rawDesc)
-                    val year = item.optString("releaseDate").take(4).ifEmpty { "—" }
-                    val poster = item.optString("artworkUrl100").takeIf { it.isNotEmpty() }
+                    val year = item.optCleanString("releaseDate").take(4).ifEmpty { "—" }
+                    val poster = item.optNullableString("artworkUrl100")
                         ?.replace("100x100bb", "600x600bb")
                     val rawId = if (item.has("trackId")) item.optInt("trackId") else origTitle.hashCode()
-                    val genreRaw = item.optString("primaryGenreName")
+                    val genreRaw = item.optCleanString("primaryGenreName")
                     val genre = if (genreRaw.isNotEmpty()) RussianTextHelper.translateGenres(listOf(genreRaw)) else "фильм"
 
                     idx to MediaSearchResult(
@@ -768,23 +769,23 @@ private object BuiltInSeriesCatalog {
         make("s4", 464963, "Игра престолов", "Game of Thrones", "2011", 9.0, "фэнтези, драма, боевик", "Семь благородных домов Вестероса ведут беспощадную борьбу за Железный трон, пока на Севере пробуждается древнее зло.", listOf(10, 10, 10, 10, 10, 10, 7, 7)),
         make("s5", 796660, "Лучше звоните Соулу", "Better Call Saul", "2015", 8.4, "криминал, драма", "История превращения мелкого адвоката Джимми Макгилла в хитроумного криминального юриста Сола Гудмана.", listOf(10, 10, 10, 10, 10, 13)),
         make("s6", 915196, "Очень странные дела", "Stranger Things", "2016", 8.4, "фантастика, фэнтези, триллер", "В тихом американском городке пропадает мальчик, и его друзья сталкиваются с тайными правительственными экспериментами и параллельным миром.", listOf(8, 9, 8, 9, 9)),
-        make("s7", 460586, "Пацаны", "The Boys", "2019", 8.3, "фантастика, боевик, криминал", "Отряд мстителей бросает вызов коррумпированным супергероям, злоупотребляющим своей властью и славой.", listOf(8, 8, 8, 8)),
+        make("s7", 460586, "Пацаны", "The Boys", "2019", 8.3, "фантастика, боевик, криминал", "Отряд мстителей бросает вызов коррумпированным супергероям, злоупотребляющим своей властью и славой.", listOf(8, 8, 8, 8, 8)),
         make("s8", 716587, "Острые козырьки", "Peaky Blinders", "2013", 8.4, "криминал, драма", "Криминальный клан Шелби в послевоенном Бирмингеме 1920-х годов захватывает власть в городе и за его пределами.", listOf(6, 6, 6, 6, 6, 6)),
         make("s9", 502838, "Шерлок", "Sherlock", "2010", 8.9, "детектив, триллер, драма", "Гениальный сыщик Шерлок Холмс и военный врач Джон Ватсон расследуют самые запутанные преступления в современном Лондоне.", listOf(3, 3, 4, 4)),
         make("s10", 178710, "Доктор Хаус", "House, M.D.", "2004", 8.8, "драма, детектив", "Циничный, но гениальный диагност Грегори Хаус со своей командой спасает пациентов, от которых отказались все остальные врачи.", listOf(22, 24, 24, 16, 24, 21, 23, 22)),
         make("s11", 79848, "Клан Сопрано", "The Sopranos", "1999", 8.8, "криминал, драма", "Босс мафии Северного Джерси Тони Сопрано пытается удержать баланс между криминальной империей, семьёй и визитами к психотерапевту.", listOf(13, 13, 13, 13, 13, 21)),
         make("s12", 1227803, "Чернобыль", "Chernobyl", "2019", 8.8, "драма, история", "Хроника аварии на Чернобыльской АЭС в апреле 1986 года и подвига ликвидаторов, предотвративших ещё большую катастрофу.", listOf(5)),
         make("s13", 4445150, "Аркейн", "Arcane", "2021", 8.7, "фантастика, фэнтези, боевик", "Сёстры Вай и Джинкс оказываются по разные стороны баррикад в мире магии, технологий и уличной борьбы Пилтовера и Зауна.", listOf(9, 9)),
-        make("s14", 685246, "Рик и Морти", "Rick and Morty", "2013", 9.0, "фантастика, комедия", "Безумный учёный Рик Санчез и его внук Морти отправляются в опасные и абсурдные путешествия по мультивселенной.", listOf(11, 10, 10, 10, 12, 11, 10, 10)),
+        make("s14", 685246, "Рик и Морти", "Rick and Morty", "2013", 9.0, "фантастика, комедия", "Безумный учёный Рик Санчез и его внук Морти отправляются в опасные и абсурдные путешествия по мультивселенной.", listOf(11, 10, 10, 10, 12, 11, 10, 10, 10)),
         make("s15", 839458, "Одни из нас", "The Last of Us", "2023", 8.0, "фантастика, драма, триллер", "Контрабандист Джоэл сопровождает девочку Элли через постапокалиптическую Америку в поисках лекарства от пандемии.", listOf(9, 7)),
-        make("s16", 1394131, "Фоллаут", "Fallout", "2024", 8.0, "фантастика, боевик, приключения", "Спустя двести лет после ядерной войны девушка из подземного убежища выходит на опасную поверхность пустошей.", listOf(8)),
+        make("s16", 1394131, "Фоллаут", "Fallout", "2024", 8.0, "фантастика, боевик, приключения", "Спустя двести лет после ядерной войны девушка из подземного убежища выходит на опасную поверхность пустошей.", listOf(8, 8)),
         make("s17", 4365427, "Уэнсдей", "Wednesday", "2022", 8.0, "фэнтези, детектив, комедия", "Уэнсдей Аддамс поступает в академию Невермор, где учится управлять своими способностями и расследует серию загадочных убийств.", listOf(8, 8)),
         make("s18", 681831, "Настоящий детектив", "True Detective", "2014", 8.7, "детектив, триллер, криминал", "Два детектива в Луизиане на протяжении семнадцати лет расследуют мрачное ритуальное убийство.", listOf(8, 8, 8, 6)),
         make("s19", 1046206, "Бумажный дом", "La Casa de Papel", "2017", 8.1, "криминал, триллер, боевик", "Загадочный Профессор собирает команду авантюристов для идеального ограбления Королевского монетного двора Испании.", listOf(13, 9, 8, 8, 10)),
         make("s20", 1032606, "Тьма", "Dark", "2017", 8.1, "фантастика, триллер, детектив", "Исчезновение детей в маленьком немецком городке раскрывает тайную связь четырёх семей и путешествий во времени.", listOf(10, 8, 8)),
         make("s21", 682255, "Викинги", "Vikings", "2013", 8.2, "история, боевик, драма", "Сага о легендарном скандинавском воине Рагнаре Лодброке, поднявшемся из простых земледельцев в конунги.", listOf(9, 10, 10, 20, 20, 22)),
         make("s22", 508161, "Ходячие мертвецы", "The Walking Dead", "2010", 8.0, "триллер, драма", "Шериф Рик Граймс просыпается после комы в мире, захваченном зомби, и пытается спасти выживших.", listOf(6, 13, 16, 16, 16, 16, 16, 16, 16, 22, 24)),
-        make("s23", 178707, "Сверхъестественное", "Supernatural", "2005", 8.2, "фэнтези, триллер, детектив", "Братья Сэм и Дин Винчестеры колесят по Америке на старой Импале и охотятся на нечисть.", listOf(22, 22, 16, 22, 22, 22, 23, 23, 23, 23, 23, 23, 23, 20, 20)),
+        make("s23", 178707, "Сверхъестественное", "Supernatural", "2005", 8.2, "фэнтези, триллер, детектив", "Братья Сэм и Дин Винчестеры колесят по Америке на старой Импале и охотятся на нечисть.", listOf(22, 22, 16, 22, 22, 22, 23, 23, 23, 23, 23, 23, 23, 20, 21)),
         make("s24", 77044, "Друзья", "Friends", "1994", 9.2, "комедия, мелодрама", "Шестеро друзей живут по соседству на Манхэттене, делятся мечтами, строят карьеру и влюбляются.", listOf(24, 24, 25, 24, 24, 25, 24, 24, 23, 17)),
         make("s25", 253245, "Офис", "The Office", "2005", 8.5, "комедия", "Псевдодокументальная хроника трудовых будней филиала бумажной компании Dunder Mifflin под руководством Майкла Скотта.", listOf(6, 22, 25, 19, 28, 26, 27, 24, 27)),
         make("s26", 195523, "Мир Дикого Запада", "Westworld", "2016", 8.0, "фантастика, триллер, драма", "В футуристическом парке развлечений андроиды начинают обретать сознание и вспоминать прошлые жизни.", listOf(10, 10, 8, 8))
@@ -794,10 +795,10 @@ private object BuiltInSeriesCatalog {
         make("s101", 5304403, "Слово пацана. Кровь на асфальте", "Slovo patsana", "2023", 8.2, "криминал, драма", "Конец 1980-х в Казани: четырнадцатилетний школьник Андрей, уставший от давления уличных хулиганов, вступает в молодёжную группировку.", listOf(9)),
         make("s102", 77039, "Бригада", "Brigada", "2002", 8.4, "криминал, драма, боевик", "История четырёх друзей детства, превратившихся в одну из самых влиятельных криминальных группировок России 1990-х.", listOf(15)),
         make("s103", 687595, "Кухня", "Kuhnya", "2012", 8.2, "комедия, мелодрама", "Молодой повар Макс Лавров устраивается в элитный московский ресторан под началом эксцентричного шефа Виктора Баринова.", listOf(20, 20, 20, 20, 20, 20)),
-        make("s104", 820638, "Мажор", "Silver Spoon", "2014", 8.2, "криминал, драма, детектив", "Избалованный сын олигарха Игорь Соколовский попадает на службу в обычное отделение полиции и раскрывает тайну гибели матери.", listOf(12, 12, 16, 8)),
-        make("s105", 838050, "Метод", "The Method", "2015", 8.2, "триллер, детектив, криминал", "Загадочный следователь Родион Меглин раскрывает дела самых опасных маньяков, скрывая собственный тёмный секрет.", listOf(16, 16)),
+        make("s104", 820638, "Мажор", "Silver Spoon", "2014", 8.2, "криминал, драма, детектив", "Избалованный сын олигарха Игорь Соколовский попадает на службу в обычное отделение полиции и раскрывает тайну гибели матери.", listOf(12, 12, 16, 8, 8)),
+        make("s105", 838050, "Метод", "The Method", "2015", 8.2, "триллер, детектив, криминал", "Загадочный следователь Родион Меглин раскрывает дела самых опасных маньяков, скрывая собственный тёмный секрет.", listOf(16, 16, 8)),
         make("s106", 1100777, "Триггер", "Trigger", "2018", 8.5, "драма, триллер", "Психолог Артём Стрелецкий практикует шоковую терапию, провоцируя клиентов ради быстрого исцеления.", listOf(16, 16, 8)),
-        make("s107", 1224067, "Вампиры средней полосы", "Vampires of Midland", "2021", 8.3, "комедия, детектив, фэнтези", "В тихом Смоленске веками живёт мирная семья вампиров, пока в городе не находят обескровленных людей.", listOf(8, 8))
+        make("s107", 1224067, "Вампиры средней полосы", "Vampires of Midland", "2021", 8.3, "комедия, детектив, фэнтези", "В тихом Смоленске веками живёт мирная семья вампиров, пока в городе не находят обескровленных людей.", listOf(9, 9, 10))
     )
 
     val allSeries: List<MediaSearchResult> = foreignSeries + russianSeries
@@ -850,25 +851,36 @@ private object BuiltInSeriesCatalog {
 private object BuiltInAnimeCatalog {
     val episodeCounts = mutableMapOf<String, Int>()
 
+    // Все тайтлы проверены в библиотеке AniLibria (id релиза совпадает с карточкой),
+    // поэтому любая карточка гарантированно открывается и воспроизводится через AniLibria HLS.
     val allAnime: List<MediaSearchResult> = listOf(
-        make("a1", 749374, "Атака титанов", "Shingeki no Kyojin", "2013", 8.7, "экшен, фэнтези, драма, сёнэн", "Человечество укрылось за тремя гигантскими стенами от пожирающих людей титанов, но однажды падает внешняя стена Мария.", 25),
-        make("a2", 406148, "Тетрадь смерти", "Death Note", "2006", 8.6, "детектив, триллер, сёнэн", "Старшеклассник Лайт Ягами находит тетрадь бога смерти, способную убить любого, чьё имя в неё вписать.", 37),
-        make("a3", 464275, "Стальной алхимик: Братство", "Fullmetal Alchemist: Brotherhood", "2009", 8.9, "экшен, приключения, фэнтези, сёнэн", "Братья Эдвард и Альфонс Элрики ищут Философский камень, чтобы вернуть свои тела после неудачной трансмутации.", 64),
-        make("a4", 1345655, "Магическая битва", "Jujutsu Kaisen", "2020", 8.3, "экшен, фэнтези, сёнэн", "Юдзи Итадори проглатывает проклятый палец короля проклятий и поступает в Токийский магический техникум.", 24),
-        make("a5", 1234935, "Клинок, рассекающий демонов", "Kimetsu no Yaiba", "2019", 8.2, "экшен, фэнтези, сёнэн", "Тандзиро Камадо становится истребителем демонов, чтобы отомстить за семью и вернуть сестре Незуко человеческий облик.", 26),
-        make("a6", 4442573, "Человек-бензопила", "Chainsaw Man", "2022", 8.2, "экшен, фэнтези, сёнэн", "Бедный парень Дэндзи сливается с демоном-бензопилой Почита и начинает охотиться на демонов.", 12),
-        make("a7", 841928, "Волейбол!!", "Haikyuu!!", "2014", 8.6, "спорт, комедия, сёнэн", "Шоё Хината мечтает стать волейбольным асом и вместе со своим бывшим соперником Кагэямой возрождает школьный клуб Карасуно.", 25)
+        make("a1", 40748, "Магическая битва", "Jujutsu Kaisen", "2020", 8.3, "аниме, экшен, фэнтези", "Юдзи Итадори проглатывает проклятый палец короля проклятий и поступает в Токийский магический техникум.", 24),
+        make("a2", 38000, "Клинок, рассекающий демонов", "Kimetsu no Yaiba", "2019", 8.2, "аниме, экшен, фэнтези", "Тандзиро Камадо становится истребителем демонов, чтобы отомстить за семью и вернуть сестре Незуко человеческий облик.", 26),
+        make("a3", 5114, "Стальной алхимик: Братство", "Fullmetal Alchemist: Brotherhood", "2009", 8.9, "аниме, экшен, приключения, фэнтези", "Братья Эдвард и Альфонс Элрики ищут Философский камень, чтобы вернуть свои тела после неудачной трансмутации.", 64),
+        make("a4", 30276, "Ванпанчмен", "One Punch Man", "2015", 8.6, "аниме, экшен, комедия", "Сайтама — герой, который побеждает любого врага одним ударом, но от этого только скучает и ищет достойного соперника.", 12),
+        make("a5", 31964, "Моя геройская академия", "Boku no Hero Academia", "2016", 7.9, "аниме, экшен, фэнтези", "Идзуку Мидория мечтает стать героем, несмотря на отсутствие суперспособностей, и поступает в академию героев Юэй.", 13),
+        make("a6", 9253, "Врата Штейна", "Steins;Gate", "2011", 8.8, "аниме, фантастика, триллер", "Учёный-любитель Ринтаро Окабэ случайно изобретает способ отправлять сообщения в прошлое и запускает цепочку трагических событий.", 25),
+        make("a7", 20583, "Волейбол!!", "Haikyuu!!", "2014", 8.6, "аниме, спорт, комедия", "Шоё Хината мечтает стать волейбольным асом и вместе со своим бывшим соперником Кагэямой возрождает школьный клуб Карасуно.", 25),
+        make("a8", 22319, "Токийский гуль", "Tokyo Ghoul", "2014", 7.8, "аниме, ужасы, экшен", "Студент Кэн Канэки после встречи с гулем становится получеловеком-полугулем и пытается найти своё место в двух мирах.", 12),
+        make("a9", 37521, "Сага о Винланде", "Vinland Saga", "2019", 8.8, "аниме, экшен, история", "Юный Торфинн жаждет мести за отца и отправляется в поход с викингами, мечтая о мирной земле Винланд.", 24),
+        make("a10", 52991, "Провожающая в последний путь Фрирен", "Sousou no Frieren", "2023", 8.8, "аниме, приключения, фэнтези", "Эльфийка-магичка Фрирен отправляется в новое путешествие, чтобы лучше понять людей и проститься со своими спутниками.", 28),
+        make("a11", 37779, "Обещанный Неверленд", "Yakusoku no Neverland", "2019", 8.5, "аниме, триллер, детектив", "Дети приюта узнают страшную тайну своего дома и готовят побег под предводительством Эммы и Нормана.", 12),
+        make("a12", 42310, "Киберпанк: Бегущие по краю", "Cyberpunk: Edgerunners", "2022", 8.2, "аниме, фантастика, экшен", "Уличный парень Дэвид становится наёмником-киборгом в Найт-Сити, чтобы выжить в мире технологий и корпораций.", 10),
+        make("a13", 39806, "Клинок Бессмертного", "Mugen no Juunin: Immortal", "2019", 7.7, "аниме, экшен, приключения", "Бессмертный самурай Мандзи идёт на войну с убийцами своего клана, чтобы наконец обрести покой.", 24),
+        make("a14", 38691, "Доктор Стоун", "Dr. Stone", "2019", 8.3, "аниме, фантастика, приключения", "Через тысячи лет после загадочного окаменения гениальный учёный Сэнку пытается восстановить цивилизацию.", 24),
+        make("a15", 1, "Ковбой Бибоп", "Cowboy Bebop", "1998", 8.8, "аниме, фантастика, экшен", "Команда охотников за головами на корабле «Бибоп» путешествует по Солнечной системе в поисках наживы.", 26),
+        make("a16", 52701, "Подземелье вкусностей", "Dungeon Meshi", "2024", 8.6, "аниме, приключения, комедия", "Отряд авантюристов спускается в подземелье, чтобы спасти сестру Лая, и готовит еду из встреченных монстров.", 24)
     )
 
     fun shelves(): List<MediaShelf> = listOf(
-        MediaShelf("ba_best", "Лучшие аниме", allAnime),
+        MediaShelf("ba_best", "Лучшие аниме", allAnime.take(10)),
         MediaShelf("ba_action", "Экшен и фэнтези", allAnime.filter { it.genre.contains("экшен") || it.genre.contains("фэнтези") }),
         MediaShelf("ba_sports", "Спортивные аниме", allAnime.filter { it.genre.contains("спорт") })
     ).filter { it.items.isNotEmpty() }
 
     private fun make(
         id: String,
-        kpId: Int,
+        shikimoriId: Int,
         title: String,
         orig: String,
         year: String,
@@ -879,7 +891,8 @@ private object BuiltInAnimeCatalog {
     ): MediaSearchResult {
         val key = "builtin_$id"
         episodeCounts[key] = epCount
-        val posterURL = "https://kinopoiskapiunofficial.tech/images/posters/kp/$kpId.jpg"
+        // Обложки берём с Shikimori — стабильные прямые ссылки без placeholder-заглушек.
+        val posterURL = "https://shikimori.one/system/animes/original/$shikimoriId.jpg"
         return MediaSearchResult(
             id = key,
             normalizedKey = key,
@@ -923,7 +936,7 @@ private object AniLibriaCatalogClient {
                         it.title.lowercase().replace('ё', 'е').contains(normQ) ||
                             it.originalTitle.lowercase().contains(normQ)
                     }.minByOrNull { it.year.toIntOrNull() ?: 9999 }
-                    val chosen = exact ?: found.first()
+                    val chosen = exact ?: return@withPermit Triple(idx, null as MediaSearchResult?, 0)
                     Triple(idx, chosen, counts[chosen.normalizedKey] ?: 12)
                 }
             }
@@ -988,15 +1001,17 @@ private object AniLibriaCatalogClient {
                 val ord = if (ep.has("ordinal") && !ep.isNull("ordinal")) ep.optDouble("ordinal").toInt() else null
                 val sort = if (ep.has("sort_order") && !ep.isNull("sort_order")) ep.optInt("sort_order") else null
                 val num = ord ?: sort ?: (idx + 1)
-                val name = ep.optString("name").ifEmpty { "Серия $num" }
+                val name = ep.optNullableString("name") ?: "Серия $num"
                 val durSec = if (ep.has("duration") && !ep.isNull("duration")) ep.optInt("duration") else 1440
                 val mins = max(1, durSec / 60)
                 val previewObj = ep.optJSONObject("preview")
-                val previewPath = previewObj?.optJSONObject("optimized")?.optString("src")?.ifEmpty { null }
-                    ?: previewObj?.optString("src")?.ifEmpty { null }
-                val streamStr = ep.optString("hls_1080").ifEmpty {
-                    ep.optString("hls_720").ifEmpty { ep.optString("hls_480") }
-                }.ifEmpty { null }
+                val previewPath = previewObj?.optJSONObject("optimized")?.optNullableString("src")
+                    ?: previewObj?.optJSONObject("optimized")?.optNullableString("preview")
+                    ?: previewObj?.optNullableString("src")
+                    ?: previewObj?.optNullableString("preview")
+                val streamStr = ep.optNullableString("hls_1080")
+                    ?: ep.optNullableString("hls_720")
+                    ?: ep.optNullableString("hls_480")
 
                 out.add(AniEpisode(num, name, mins, buildImageURL(previewPath), streamStr))
             }
@@ -1013,8 +1028,8 @@ private object AniLibriaCatalogClient {
             val id = rel.optInt("id")
             val key = "anilibria_$id"
             val nameObj = rel.optJSONObject("name")
-            val mainName = nameObj?.optString("main").orEmpty()
-            val engName = nameObj?.optString("english").orEmpty()
+            val mainName = nameObj?.optCleanString("main").orEmpty()
+            val engName = nameObj?.optCleanString("english").orEmpty()
             val title = mainName.ifEmpty { engName.ifEmpty { "Аниме" } }
             val orig = engName.ifEmpty { title }
             val year = if (rel.has("year") && !rel.isNull("year")) rel.optInt("year").toString() else "—"
@@ -1024,7 +1039,7 @@ private object AniLibriaCatalogClient {
             val genresArr = rel.optJSONArray("genres")
             val genreNames = if (genresArr != null) {
                 (0 until genresArr.length()).mapNotNull {
-                    genresArr.optJSONObject(it)?.optString("name")?.lowercase()?.takeIf { g -> g.isNotEmpty() }
+                    genresArr.optJSONObject(it)?.optCleanString("name")?.lowercase()?.takeIf { g -> g.isNotEmpty() }
                 }
             } else {
                 emptyList()
@@ -1032,10 +1047,19 @@ private object AniLibriaCatalogClient {
             val genreStr = if (genreNames.isEmpty()) "аниме" else genreNames.joinToString(", ")
 
             val posterObj = rel.optJSONObject("poster")
-            val posterPath = posterObj?.optJSONObject("optimized")?.optString("src")?.ifEmpty { null }
-                ?: posterObj?.optString("src")?.ifEmpty { null }
+            val optPosterObj = posterObj?.optJSONObject("optimized")
+            val posterPath = optPosterObj?.optNullableString("src")
+                ?: optPosterObj?.optNullableString("preview")
+                ?: optPosterObj?.optNullableString("thumbnail")
+                ?: posterObj?.optNullableString("src")
+                ?: posterObj?.optNullableString("preview")
+                ?: posterObj?.optNullableString("thumbnail")
+            val shikimoriId = rel.optJSONObject("shikimori")?.let { s ->
+                if (s.has("id") && !s.isNull("id")) s.optInt("id").takeIf { it > 0 } else null
+            }
             val posterURL = buildImageURL(posterPath)
-            val desc = rel.optString("description").ifEmpty { "Аниме-сериал ($epCount серий)." }
+                ?: shikimoriId?.let { "https://shikimori.one/system/animes/original/$it.jpg" }
+            val desc = rel.optNullableString("description") ?: "Аниме-сериал ($epCount серий)."
 
             items.add(
                 MediaSearchResult(
@@ -1059,8 +1083,10 @@ private object AniLibriaCatalogClient {
     }
 
     private fun buildImageURL(path: String?): String? {
-        if (path.isNullOrEmpty()) return null
-        return if (path.startsWith("http")) path else "https://anilibria.top$path"
+        if (path.isNullOrBlank() || path.equals("null", ignoreCase = true)) return null
+        if (path.startsWith("http")) return path
+        val normalized = if (path.startsWith("/")) path else "/$path"
+        return "https://anilibria.top$normalized"
     }
 }
 
@@ -1082,18 +1108,18 @@ private object KinopoiskClient {
             val out = mutableListOf<MediaSearchResult>()
             for (i in 0 until items.length()) {
                 val f = items.optJSONObject(i) ?: continue
-                val nameRu = f.optString("nameRu")
-                val nameOrig = f.optString("nameOriginal")
+                val nameRu = f.optCleanString("nameRu")
+                val nameOrig = f.optCleanString("nameOriginal")
                 val title = nameRu.ifEmpty { nameOrig }
                 if (title.isEmpty()) continue
-                val fType = f.optString("type")
+                val fType = f.optCleanString("type")
                 val isSeries = fType == "TV_SERIES" || fType == "MINI_SERIES" || fType == "TV_SHOW"
-                val poster = f.optString("posterUrl").ifEmpty { f.optString("posterUrlPreview") }.ifEmpty { null }
+                val poster = f.optNullableString("posterUrl") ?: f.optNullableString("posterUrlPreview")
                 val genres = extractGenres(f.optJSONArray("genres"))
                 val kpId = f.optInt("kinopoiskId")
                 val year = if (f.has("year") && !f.isNull("year")) f.optInt("year").toString() else "—"
-                val rating = if (f.has("ratingKinopoisk") && !f.isNull("ratingKinopoisk")) f.optDouble("ratingKinopoisk") else 7.5
-                val desc = f.optString("description").ifEmpty { "Описание отсутствует." }
+                val rating = f.optSafeDouble("ratingKinopoisk", 7.5)
+                val desc = f.optNullableString("description") ?: "Описание отсутствует."
 
                 out.add(
                     MediaSearchResult(
@@ -1132,18 +1158,18 @@ private object KinopoiskClient {
             val out = mutableListOf<MediaSearchResult>()
             for (i in 0 until films.length()) {
                 val f = films.optJSONObject(i) ?: continue
-                val nameRu = f.optString("nameRu")
-                val nameEn = f.optString("nameEn")
+                val nameRu = f.optCleanString("nameRu")
+                val nameEn = f.optCleanString("nameEn")
                 val title = nameRu.ifEmpty { nameEn }
                 if (title.isEmpty()) continue
-                val fType = f.optString("type")
+                val fType = f.optCleanString("type")
                 val isSeries = fType == "TV_SERIES" || fType == "MINI_SERIES" || fType == "TV_SHOW"
-                val poster = f.optString("posterUrl").ifEmpty { f.optString("posterUrlPreview") }.ifEmpty { null }
+                val poster = f.optNullableString("posterUrl") ?: f.optNullableString("posterUrlPreview")
                 val genres = extractGenres(f.optJSONArray("genres"))
                 val filmId = f.optInt("filmId")
-                val year = f.optString("year").ifEmpty { "—" }
-                val rating = f.optString("rating").toDoubleOrNull() ?: 7.4
-                val desc = f.optString("description").ifEmpty { "Описание отсутствует." }
+                val year = f.optNullableString("year") ?: "—"
+                val rating = f.optCleanString("rating").toDoubleOrNull() ?: 7.4
+                val desc = f.optNullableString("description") ?: "Описание отсутствует."
 
                 out.add(
                     MediaSearchResult(
@@ -1329,11 +1355,11 @@ private object TVMazeClient {
             val filtered = shows.filter { show ->
                 val avg = safeDouble(show.optJSONObject("rating"), "average", 0.0)
                 val img = show.optJSONObject("image")
-                val hasImg = img != null && (!img.optString("original").isEmpty() || !img.optString("medium").isEmpty())
+                val hasImg = img != null && (img.optNullableString("original") != null || img.optNullableString("medium") != null)
                 avg >= 7.5 && hasImg
             }.sortedWith(
                 compareByDescending<JSONObject> {
-                    RussianTextHelper.knownRussianTitle(it.optString("name")) != null
+                    RussianTextHelper.knownRussianTitle(it.optCleanString("name")) != null
                 }.thenByDescending {
                     safeDouble(it.optJSONObject("rating"), "average", 0.0)
                 }
@@ -1387,14 +1413,14 @@ private object TVMazeClient {
                 async {
                     val engNames = rawEps.mapIndexed { idx, ep ->
                         val num = if (ep.has("number") && !ep.isNull("number")) ep.optInt("number") else idx + 1
-                        ep.optString("name").ifEmpty { "Episode $num" }
+                        ep.optNullableString("name") ?: "Episode $num"
                     }
                     val ruNames = RussianTextHelper.translateBatchToRussian(engNames)
                     val mapped = rawEps.mapIndexed { idx, ep ->
                         val num = if (ep.has("number") && !ep.isNull("number")) ep.optInt("number") else idx + 1
                         val ruTitle = ruNames.getOrNull(idx)?.takeIf { it.isNotEmpty() } ?: "Серия $num"
                         val img = ep.optJSONObject("image")
-                        val preview = img?.optString("original")?.ifEmpty { null } ?: img?.optString("medium")?.ifEmpty { null }
+                        val preview = img?.optNullableString("original") ?: img?.optNullableString("medium")
                         val runtime = if (ep.has("runtime") && !ep.isNull("runtime")) ep.optInt("runtime") else 45
                         TVMazeEpisode(num, ruTitle, runtime, preview)
                     }
@@ -1406,21 +1432,21 @@ private object TVMazeClient {
 
     private fun mapShow(show: JSONObject, translate: Boolean): MediaSearchResult {
         val id = show.optInt("id")
-        val engName = show.optString("name")
+        val engName = show.optCleanString("name")
         val ruTitle = if (translate) {
             RussianTextHelper.translateToRussian(engName)
         } else {
             RussianTextHelper.knownRussianTitle(engName) ?: engName
         }
-        val cleanSummary = show.optString("summary").replace(htmlTagRegex, "")
+        val cleanSummary = show.optCleanString("summary").replace(htmlTagRegex, "")
         val desc = when {
             cleanSummary.isEmpty() -> "Описание отсутствует."
             translate -> RussianTextHelper.translateToRussian(cleanSummary)
             else -> cleanSummary
         }
-        val year = show.optString("premiered").take(4).ifEmpty { "—" }
+        val year = show.optCleanString("premiered").take(4).ifEmpty { "—" }
         val img = show.optJSONObject("image")
-        val hiRes = img?.optString("original")?.ifEmpty { null } ?: img?.optString("medium")?.ifEmpty { null }
+        val hiRes = img?.optNullableString("original") ?: img?.optNullableString("medium")
         val genresArr = show.optJSONArray("genres")
         val genres = if (genresArr != null) {
             (0 until genresArr.length()).mapNotNull { genresArr.optString(it).takeIf { s -> s.isNotEmpty() } }
@@ -1492,8 +1518,8 @@ private object TMDBClient {
                         (0 until eps.length()).mapNotNull { idx ->
                             val ep = eps.optJSONObject(idx) ?: return@mapNotNull null
                             val epNum = ep.optInt("episode_number")
-                            val name = ep.optString("name").ifEmpty { "Серия $epNum" }
-                            val still = ep.optString("still_path").takeIf { it.isNotEmpty() && it != "null" }
+                            val name = ep.optNullableString("name") ?: "Серия $epNum"
+                            val still = ep.optNullableString("still_path")
                                 ?.let { "https://image.tmdb.org/t/p/w500$it" }
                             val runtime = if (ep.has("runtime") && !ep.isNull("runtime")) ep.optInt("runtime") else 45
                             TVMazeClient.TVMazeEpisode(epNum, name, runtime, still)
@@ -1511,22 +1537,18 @@ private object TMDBClient {
         val out = mutableListOf<MediaSearchResult>()
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
-            val type = forcedType ?: item.optString("media_type").ifEmpty {
-                if (item.has("title")) "movie" else "tv"
-            }
+            val type = forcedType ?: item.optNullableString("media_type") ?: if (item.has("title")) "movie" else "tv"
             if (type != "movie" && type != "tv") continue
-            val title = item.optString("title").ifEmpty { item.optString("name") }
+            val title = item.optNullableString("title") ?: item.optCleanString("name")
             if (title.isEmpty()) continue
             val isSeries = type == "tv"
-            val dateStr = item.optString("release_date").ifEmpty { item.optString("first_air_date") }
+            val dateStr = item.optNullableString("release_date") ?: item.optCleanString("first_air_date")
             val year = dateStr.take(4).ifEmpty { "—" }
-            val origTitle = item.optString("original_title").ifEmpty { item.optString("original_name") }.ifEmpty { title }
-            val poster = item.optString("poster_path").takeIf { it.isNotEmpty() && it != "null" }
-                ?.let { "https://image.tmdb.org/t/p/w780$it" }
-            val backdrop = item.optString("backdrop_path").takeIf { it.isNotEmpty() && it != "null" }
-                ?.let { "https://image.tmdb.org/t/p/w1280$it" }
-            val rating = if (item.has("vote_average") && !item.isNull("vote_average")) item.optDouble("vote_average") else 7.0
-            val desc = item.optString("overview").ifEmpty { "Описание отсутствует." }
+            val origTitle = item.optNullableString("original_title") ?: item.optNullableString("original_name") ?: title
+            val poster = item.optNullableString("poster_path")?.let { "https://image.tmdb.org/t/p/w780$it" }
+            val backdrop = item.optNullableString("backdrop_path")?.let { "https://image.tmdb.org/t/p/w1280$it" }
+            val rating = item.optSafeDouble("vote_average", 7.0)
+            val desc = item.optNullableString("overview") ?: "Описание отсутствует."
             val id = item.optInt("id")
 
             out.add(
