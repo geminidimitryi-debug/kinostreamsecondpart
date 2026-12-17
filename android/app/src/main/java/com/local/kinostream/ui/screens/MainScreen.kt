@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.local.kinostream.data.MediaSearchResult
 import com.local.kinostream.data.PlaybackRequest
 import com.local.kinostream.ui.components.rememberIsTvDevice
+import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.player.UniversalPlayerScreen
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
@@ -56,7 +57,7 @@ private enum class MainTab(val title: String, val icon: ImageVector) {
 
 @Composable
 fun MainScreen() {
-    val isTv = rememberIsTvDevice()
+    val isWide = rememberIsWideScreen()
     var selectedTab by remember { mutableStateOf(MainTab.HOME) }
     var selectedDetailMedia by remember { mutableStateOf<MediaSearchResult?>(null) }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
@@ -66,8 +67,8 @@ fun MainScreen() {
             .fillMaxSize()
             .background(KPTheme.background)
     ) {
-        if (isTv) {
-            // Android TV: левая панель навигации (Navigation Rail) + контент
+        if (isWide) {
+            // Android TV / планшет / альбомный экран: левая панель навигации + контент
             Row(modifier = Modifier.fillMaxSize()) {
                 TvNavigationSidebar(
                     selectedTab = selectedTab,
@@ -164,7 +165,9 @@ private fun PhoneGlassBottomBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .kpGlass(shape)
+            .clip(shape)
+            .background(Color(0xEB141417), shape)
+            .border(1.dp, KPTheme.glassBorder, shape)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically

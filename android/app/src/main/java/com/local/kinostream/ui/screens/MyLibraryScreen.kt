@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.local.kinostream.data.KinoDatabase
 import com.local.kinostream.data.MediaSearchResult
 import com.local.kinostream.data.PlaybackRequest
-import com.local.kinostream.ui.components.rememberIsTvDevice
+import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.tvFocusableItem
@@ -51,7 +51,7 @@ fun MyLibraryScreen(
     onStartPlayback: (PlaybackRequest) -> Unit,
     bottomPadding: Dp = 96.dp
 ) {
-    val isTv = rememberIsTvDevice()
+    val isTv = rememberIsWideScreen()
     val history by KinoDatabase.history.collectAsState()
     val hPad = if (isTv) 28.dp else 16.dp
 

@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.local.kinostream.data.MediaSourcePreference
 import com.local.kinostream.data.PlayerSettings
 import com.local.kinostream.services.SearchAggregator
-import com.local.kinostream.ui.components.rememberIsTvDevice
+import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.player.darkTextFieldColors
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.tvFocusableItem
@@ -54,7 +54,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     bottomPadding: Dp = 96.dp
 ) {
-    val isTv = rememberIsTvDevice()
+    val isTv = rememberIsWideScreen()
     val scope = rememberCoroutineScope()
     var savedHint by remember { mutableStateOf(false) }
     val hPad = if (isTv) 28.dp else 16.dp

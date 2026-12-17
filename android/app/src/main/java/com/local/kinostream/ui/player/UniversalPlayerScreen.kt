@@ -385,6 +385,7 @@ fun UniversalPlayerScreen(
         val blocked = episodeRule?.blockedVideoIds ?: emptySet()
         val isAnime = request.media.normalizedKey.startsWith("anilibria_") ||
             request.media.normalizedKey.startsWith("shiki_") ||
+            request.media.normalizedKey.startsWith("builtin_a") ||
             request.media.genre.lowercase().contains("аниме")
 
         resolvedVideos = AutoStreamResolver.resolve(

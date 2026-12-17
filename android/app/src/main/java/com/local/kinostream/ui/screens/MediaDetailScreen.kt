@@ -58,7 +58,9 @@ import com.local.kinostream.data.PlaybackRequest
 import com.local.kinostream.data.VoiceoverOption
 import com.local.kinostream.data.VoiceoverStreamOption
 import com.local.kinostream.services.SearchAggregator
-import com.local.kinostream.ui.theme.KPPosterImage
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.BiasAlignment
+import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
@@ -151,64 +153,150 @@ fun MediaDetailScreen(
         ) {
             // 1. Шапка с постером и названием
             item(key = "header") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(360.dp)
-                ) {
-                    KPPosterImage(
-                        url = media.backdropURL ?: media.posterURL,
-                        cornerRadius = 0.dp,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                val isWide = rememberIsWideScreen()
+                if (isWide) {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        KPTheme.background.copy(alpha = 0.7f),
-                                        KPTheme.background
+                            .fillMaxWidth()
+                            .height(290.dp)
+                    ) {
+                        KPPosterImage(
+                            url = media.backdropURL ?: media.posterURL,
+                            cornerRadius = 0.dp,
+                            alignment = BiasAlignment(0f, -0.3f),
+                            blurRadius = 22.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(KPTheme.background.copy(alpha = 0.65f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            KPTheme.background.copy(alpha = 0.6f),
+                                            KPTheme.background
+                                        )
                                     )
                                 )
-                            )
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = media.title,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Black,
-                            color = Color.White,
-                            textAlign = TextAlign.Center
                         )
+
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                                .padding(start = 72.dp, end = 24.dp, top = 16.dp, bottom = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(20.dp)
                         ) {
-                            KPRatingBadge(rating = media.rating, isLarge = true)
+                            KPPosterImage(
+                                url = media.posterURL ?: media.backdropURL,
+                                cornerRadius = 12.dp,
+                                modifier = Modifier
+                                    .width(136.dp)
+                                    .height(204.dp)
+                                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)), RoundedCornerShape(12.dp))
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = media.title,
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    KPRatingBadge(rating = media.rating, isLarge = true)
+                                    Text(
+                                        text = "${media.originalTitle} • ${media.year}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = media.genre,
+                                    fontSize = 12.sp,
+                                    color = KPTheme.textSecondary
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(360.dp)
+                    ) {
+                        KPPosterImage(
+                            url = media.backdropURL ?: media.posterURL,
+                            cornerRadius = 0.dp,
+                            alignment = BiasAlignment(0f, -0.55f),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            KPTheme.background.copy(alpha = 0.7f),
+                                            KPTheme.background
+                                        )
+                                    )
+                                )
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Text(
-                                text = "${media.originalTitle} • ${media.year}",
+                                text = media.title,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                KPRatingBadge(rating = media.rating, isLarge = true)
+                                Text(
+                                    text = "${media.originalTitle} • ${media.year}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = media.genre,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color.White.copy(alpha = 0.8f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = KPTheme.textSecondary
                             )
                         }
-                        Text(
-                            text = media.genre,
-                            fontSize = 12.sp,
-                            color = KPTheme.textSecondary
-                        )
                     }
                 }
             }

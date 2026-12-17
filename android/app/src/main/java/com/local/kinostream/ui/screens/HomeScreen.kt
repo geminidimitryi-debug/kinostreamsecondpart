@@ -1,5 +1,6 @@
 package com.local.kinostream.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,8 +41,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
@@ -48,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.local.kinostream.data.HomeCategory
@@ -57,20 +63,22 @@ import com.local.kinostream.data.MediaShelf
 import com.local.kinostream.data.PlaybackRequest
 import com.local.kinostream.data.WatchHistoryItem
 import com.local.kinostream.services.SearchAggregator
-import com.local.kinostream.ui.components.rememberIsTvDevice
+import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
 import com.local.kinostream.ui.theme.tvFocusableItem
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
     onOpenDetail: (MediaSearchResult) -> Unit,
     onStartPlayback: (PlaybackRequest) -> Unit,
-    bottomPadding: androidx.compose.ui.unit.Dp = 96.dp
+    bottomPadding: Dp = 96.dp
 ) {
-    val isTv = rememberIsTvDevice()
+    val isWide = rememberIsWideScreen()
+    val scope = rememberCoroutineScope()
     val rawHistory by KinoDatabase.history.collectAsState()
     var selectedCategory by remember { mutableStateOf(HomeCategory.MOVIES) }
 
@@ -83,19 +91,23 @@ fun HomeScreen(
     val isLoading = SearchAggregator.isLoading(selectedCategory)
 
     LaunchedEffect(Unit) {
-        SearchAggregator.loadHomeCategory(HomeCategory.MOVIES)
+        launch { SearchAggregator.loadHomeCategory(HomeCategory.MOVIES) }
+        launch { SearchAggregator.loadHomeCategory(HomeCategory.SERIES) }
+        launch { SearchAggregator.loadHomeCategory(HomeCategory.ANIME) }
     }
 
     LaunchedEffect(selectedCategory) {
         SearchAggregator.loadHomeCategory(selectedCategory)
     }
 
+    val hPad = if (isWide) 28.dp else 16.dp
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(KPTheme.background),
         contentPadding = PaddingValues(bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
+        verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
         // 1. Hero баннер
         item(key = "hero") {
@@ -104,16 +116,16 @@ fun HomeScreen(
             when {
                 latest != null -> ContinueHeroBanner(
                     entry = latest,
-                    heroHeight = if (isTv) 420.dp else 440.dp,
+                    isWide = isWide,
                     onContinue = { onStartPlayback(latest.toPlaybackRequest()) },
                     onOpenDetail = { onOpenDetail(latest.toMediaSearchResult()) }
                 )
                 firstCatalogItem != null -> CatalogHeroBanner(
                     item = firstCatalogItem,
-                    heroHeight = if (isTv) 420.dp else 440.dp,
+                    isWide = isWide,
                     onOpenDetail = { onOpenDetail(firstCatalogItem) }
                 )
-                else -> HeroSkeleton(height = if (isTv) 420.dp else 440.dp)
+                else -> HeroSkeleton(height = if (isWide) 300.dp else 420.dp)
             }
         }
 
@@ -122,6 +134,7 @@ fun HomeScreen(
             item(key = "continue_watching") {
                 ContinueWatchingSection(
                     entries = uniqueHistory.drop(1),
+                    horizontalPadding = hPad,
                     onContinue = { onStartPlayback(it.toPlaybackRequest()) },
                     onOpenDetail = { onOpenDetail(it.toMediaSearchResult()) }
                 )
@@ -133,7 +146,7 @@ fun HomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isTv) 28.dp else 16.dp),
+                    .padding(horizontal = hPad),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 HomeCategory.entries.forEach { category ->
@@ -154,7 +167,7 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 60.dp),
+                        .padding(vertical = 52.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -162,11 +175,40 @@ fun HomeScreen(
                     Text("Загружаем подборки...", color = KPTheme.textSecondary, fontSize = 12.sp)
                 }
             }
+        } else if (currentShelves.isEmpty()) {
+            item(key = "empty_retry") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 44.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Не удалось загрузить подборки",
+                        color = KPTheme.textSecondary,
+                        fontSize = 13.sp
+                    )
+                    Row(
+                        modifier = Modifier
+                            .tvFocusableItem(RoundedCornerShape(50), scaleOnFocus = 1.04f) {
+                                scope.launch { SearchAggregator.loadHomeCategory(selectedCategory, force = true) }
+                            }
+                            .kpGlass(RoundedCornerShape(50))
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text("Повторить", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
         } else {
             items(currentShelves, key = { it.id }) { shelf ->
                 ShelfCarousel(
                     shelf = shelf,
-                    isTv = isTv,
+                    isWide = isWide,
                     onItemClick = onOpenDetail
                 )
             }
@@ -177,18 +219,175 @@ fun HomeScreen(
 @Composable
 private fun ContinueHeroBanner(
     entry: WatchHistoryItem,
-    heroHeight: androidx.compose.ui.unit.Dp,
+    isWide: Boolean,
     onContinue: () -> Unit,
     onOpenDetail: () -> Unit
 ) {
+    val posterUrl = entry.posterURLString ?: entry.effectiveBackdropURL
+    if (isWide) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(310.dp)
+        ) {
+            KPPosterImage(
+                url = entry.effectiveBackdropURL,
+                cornerRadius = 0.dp,
+                alignment = BiasAlignment(0f, -0.3f),
+                blurRadius = 22.dp,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(KPTheme.background.copy(alpha = 0.62f))
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                KPTheme.background.copy(alpha = 0.25f),
+                                KPTheme.background.copy(alpha = 0.5f),
+                                KPTheme.background
+                            )
+                        )
+                    )
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(horizontal = 28.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                KPPosterImage(
+                    url = posterUrl,
+                    cornerRadius = 12.dp,
+                    modifier = Modifier
+                        .width(146.dp)
+                        .height(219.dp)
+                        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)), RoundedCornerShape(12.dp))
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "ПРОДОЛЖИТЬ ПРОСМОТР",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.2.sp,
+                        color = KPTheme.accentOrangeLight,
+                        modifier = Modifier
+                            .background(KPTheme.accentOrange.copy(alpha = 0.2f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+
+                    Text(
+                        text = entry.title,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    val meta = if (entry.isSeries) {
+                        "Сезон ${entry.season}, Серия ${entry.episode} • ${entry.voiceoverName}"
+                    } else {
+                        entry.voiceoverName
+                    }
+                    Text(
+                        text = meta,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.9f)
+                    )
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(0.85f),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "Остановились на ${entry.formattedTimecode}",
+                                fontSize = 12.sp,
+                                color = KPTheme.textSecondary
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = entry.subtitleText,
+                                fontSize = 12.sp,
+                                color = KPTheme.textSecondary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.22f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(entry.progress.coerceAtLeast(0.03f))
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(KPTheme.orangeGradient)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HeroGradientButton(
+                            text = "Продолжить",
+                            modifier = Modifier.width(220.dp),
+                            onClick = onContinue
+                        )
+
+                        var listFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .kpGlass(CircleShape)
+                                .then(if (listFocused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
+                                .onFocusChanged { listFocused = it.isFocused }
+                                .focusable()
+                                .clickable(onClick = onOpenDetail),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                contentDescription = "Карточка",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Портретный телефон: как на iOS, но с верхним фокусом, чтобы лица не обрезались
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(heroHeight)
+            .height(420.dp)
     ) {
         KPPosterImage(
             url = entry.effectiveBackdropURL,
             cornerRadius = 0.dp,
+            alignment = BiasAlignment(0f, -0.55f),
             modifier = Modifier.fillMaxSize()
         )
         Box(
@@ -197,7 +396,7 @@ private fun ContinueHeroBanner(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            KPTheme.background.copy(alpha = 0.35f),
+                            KPTheme.background.copy(alpha = 0.25f),
                             KPTheme.background.copy(alpha = 0.55f),
                             KPTheme.background
                         )
@@ -320,17 +519,114 @@ private fun ContinueHeroBanner(
 @Composable
 private fun CatalogHeroBanner(
     item: MediaSearchResult,
-    heroHeight: androidx.compose.ui.unit.Dp,
+    isWide: Boolean,
     onOpenDetail: () -> Unit
 ) {
+    if (isWide) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(300.dp)
+        ) {
+            KPPosterImage(
+                url = item.backdropURL ?: item.posterURL,
+                cornerRadius = 0.dp,
+                alignment = BiasAlignment(0f, -0.3f),
+                blurRadius = 22.dp,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(KPTheme.background.copy(alpha = 0.62f))
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                KPTheme.background.copy(alpha = 0.25f),
+                                KPTheme.background.copy(alpha = 0.55f),
+                                KPTheme.background
+                            )
+                        )
+                    )
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(horizontal = 28.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                KPPosterImage(
+                    url = item.posterURL ?: item.backdropURL,
+                    cornerRadius = 12.dp,
+                    modifier = Modifier
+                        .width(142.dp)
+                        .height(213.dp)
+                        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)), RoundedCornerShape(12.dp))
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        KPRatingBadge(rating = item.rating, isLarge = true)
+                        Text(
+                            text = "${item.year} • ${item.genre}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Text(
+                        text = item.title,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = item.description,
+                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    HeroGradientButton(
+                        text = "Смотреть",
+                        modifier = Modifier.width(220.dp),
+                        onClick = onOpenDetail
+                    )
+                }
+            }
+        }
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(heroHeight)
+            .height(420.dp)
     ) {
         KPPosterImage(
             url = item.backdropURL ?: item.posterURL,
             cornerRadius = 0.dp,
+            alignment = BiasAlignment(0f, -0.55f),
             modifier = Modifier.fillMaxSize()
         )
         Box(
@@ -339,7 +635,7 @@ private fun CatalogHeroBanner(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            KPTheme.background.copy(alpha = 0.3f),
+                            KPTheme.background.copy(alpha = 0.25f),
                             KPTheme.background.copy(alpha = 0.65f),
                             KPTheme.background
                         )
@@ -399,7 +695,7 @@ private fun HeroGradientButton(
     val shape = RoundedCornerShape(50)
     Row(
         modifier = modifier
-            .height(50.dp)
+            .height(48.dp)
             .clip(shape)
             .background(KPTheme.orangeGradient, shape)
             .then(if (focused) Modifier.border(2.5.dp, Color.White, shape) else Modifier)
@@ -416,7 +712,7 @@ private fun HeroGradientButton(
 }
 
 @Composable
-private fun HeroSkeleton(height: androidx.compose.ui.unit.Dp) {
+private fun HeroSkeleton(height: Dp) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -432,6 +728,7 @@ private fun HeroSkeleton(height: androidx.compose.ui.unit.Dp) {
 @Composable
 private fun ContinueWatchingSection(
     entries: List<WatchHistoryItem>,
+    horizontalPadding: Dp,
     onContinue: (WatchHistoryItem) -> Unit,
     onOpenDetail: (WatchHistoryItem) -> Unit
 ) {
@@ -441,11 +738,11 @@ private fun ContinueWatchingSection(
             fontSize = 19.sp,
             fontWeight = FontWeight.Bold,
             color = Color.White,
-            modifier = Modifier.padding(horizontal = 16.dp)
+            modifier = Modifier.padding(horizontal = horizontalPadding)
         )
 
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             items(entries, key = { it.contentKey }) { entry ->
@@ -476,6 +773,7 @@ private fun ContinueWatchingSection(
                             KPPosterImage(
                                 url = entry.effectiveBackdropURL,
                                 cornerRadius = 10.dp,
+                                alignment = BiasAlignment(0f, -0.35f),
                                 modifier = Modifier.fillMaxSize()
                             )
                             Box(
@@ -579,12 +877,12 @@ private fun CategoryTabPill(
 @Composable
 private fun ShelfCarousel(
     shelf: MediaShelf,
-    isTv: Boolean,
+    isWide: Boolean,
     onItemClick: (MediaSearchResult) -> Unit
 ) {
-    val cardWidth = if (isTv) 148.dp else 130.dp
-    val posterHeight = if (isTv) 222.dp else 195.dp
-    val horizontalPad = if (isTv) 28.dp else 16.dp
+    val cardWidth = if (isWide) 144.dp else 130.dp
+    val posterHeight = if (isWide) 216.dp else 195.dp
+    val horizontalPad = if (isWide) 28.dp else 16.dp
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(

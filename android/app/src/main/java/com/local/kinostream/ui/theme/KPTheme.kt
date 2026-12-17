@@ -30,6 +30,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import android.os.Build
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -118,9 +120,16 @@ fun KPRatingBadge(
 fun KPPosterImage(
     url: String?,
     cornerRadius: Dp = 10.dp,
+    alignment: Alignment = Alignment.Center,
+    blurRadius: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(cornerRadius)
+    val blurMod = if (blurRadius > 0.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(blurRadius)
+    } else {
+        Modifier
+    }
     Box(
         modifier = modifier
             .clip(shape)
@@ -138,7 +147,10 @@ fun KPPosterImage(
                 model = url,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                alignment = alignment,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(blurMod),
                 loading = {
                     Box(
                         modifier = Modifier

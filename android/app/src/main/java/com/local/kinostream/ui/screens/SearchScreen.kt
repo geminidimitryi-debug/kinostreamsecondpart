@@ -60,7 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.local.kinostream.data.MediaSearchResult
 import com.local.kinostream.data.SearchHistoryStore
 import com.local.kinostream.services.SearchAggregator
-import com.local.kinostream.ui.components.rememberIsTvDevice
+import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
@@ -76,7 +76,7 @@ fun SearchScreen(
     onOpenDetail: (MediaSearchResult) -> Unit,
     bottomPadding: Dp = 96.dp
 ) {
-    val isTv = rememberIsTvDevice()
+    val isTv = rememberIsWideScreen()
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
 

@@ -12,10 +12,16 @@ import com.local.kinostream.data.MediaShelf
 import com.local.kinostream.data.PlayerSettings
 import com.local.kinostream.data.SeasonOption
 import com.local.kinostream.data.VoiceoverOption
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
@@ -35,6 +41,7 @@ object SearchAggregator {
     var loadingCategories by mutableStateOf<Set<HomeCategory>>(emptySet())
 
     private val animeEpisodeCounts = ConcurrentHashMap<String, Int>()
+    private val aggregatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var searchGeneration = 0
 
     private val kpKey: String get() = PlayerSettings.effectiveKinopoiskKey
@@ -58,47 +65,62 @@ object SearchAggregator {
         loadHomeCategory(HomeCategory.MOVIES)
     }
 
-    suspend fun loadHomeCategory(category: HomeCategory) {
-        val alreadyLoadedOrLoading = withContext(Dispatchers.Main) {
-            if (shelves(category).isNotEmpty() || loadingCategories.contains(category)) {
-                true
+    suspend fun loadHomeCategory(category: HomeCategory, force: Boolean = false) {
+        val shouldStart = withContext(Dispatchers.Main) {
+            if ((!force && shelves(category).isNotEmpty()) || loadingCategories.contains(category)) {
+                false
             } else {
                 loadingCategories = loadingCategories + category
-                false
+                true
             }
         }
-        if (alreadyLoadedOrLoading) return
+        if (!shouldStart) return
 
-        try {
-            when (category) {
-                HomeCategory.MOVIES -> {
-                    val loaded = loadMovieShelves()
-                    withContext(Dispatchers.Main) {
-                        movieShelves = loaded
-                        if (featuredItems.isEmpty() && loaded.isNotEmpty()) {
-                            featuredItems = loaded.first().items
+        aggregatorScope.launch {
+            try {
+                when (category) {
+                    HomeCategory.MOVIES -> {
+                        val loaded = loadMovieShelves()
+                        withContext(Dispatchers.Main) {
+                            movieShelves = loaded
+                            if (featuredItems.isEmpty() && loaded.isNotEmpty()) {
+                                featuredItems = loaded.first().items
+                            }
+                        }
+                    }
+                    HomeCategory.SERIES -> {
+                        if (kpKey.isEmpty() && tmdbKey.isEmpty()) {
+                            val builtIn = BuiltInSeriesCatalog.shelves()
+                            withContext(Dispatchers.Main) {
+                                seriesShelves = builtIn
+                            }
+                            val extra = loadSeriesShelves()
+                            if (extra.isNotEmpty()) {
+                                withContext(Dispatchers.Main) {
+                                    seriesShelves = extra
+                                }
+                            }
+                        } else {
+                            val loaded = loadSeriesShelves()
+                            withContext(Dispatchers.Main) {
+                                seriesShelves = loaded
+                            }
+                        }
+                    }
+                    HomeCategory.ANIME -> {
+                        val (loaded, epCounts) = loadAnimeShelves()
+                        animeEpisodeCounts.putAll(epCounts)
+                        withContext(Dispatchers.Main) {
+                            animeShelves = loaded
                         }
                     }
                 }
-                HomeCategory.SERIES -> {
-                    val loaded = loadSeriesShelves()
-                    withContext(Dispatchers.Main) {
-                        seriesShelves = loaded
-                    }
-                }
-                HomeCategory.ANIME -> {
-                    val (loaded, epCounts) = loadAnimeShelves()
-                    animeEpisodeCounts.putAll(epCounts)
-                    withContext(Dispatchers.Main) {
-                        animeShelves = loaded
-                    }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    loadingCategories = loadingCategories - category
                 }
             }
-        } finally {
-            withContext(Dispatchers.Main) {
-                loadingCategories = loadingCategories - category
-            }
-        }
+        }.join()
     }
 
     private suspend fun loadMovieShelves(): List<MediaShelf> = withContext(Dispatchers.IO) {
@@ -160,25 +182,16 @@ object SearchAggregator {
             if (tmdbShelves.isNotEmpty()) return@withContext tmdbShelves
         }
 
+        val builtInShelves = BuiltInSeriesCatalog.shelves()
         val allShows = runCatching { TVMazeClient.fetchTopCatalog() }.getOrDefault(emptyList())
-        if (allShows.isEmpty()) return@withContext emptyList()
+        if (allShows.isEmpty()) return@withContext builtInShelves
 
-        val specs = listOf(
-            Triple("s_pop", "Популярные сериалы", emptyList()),
-            Triple("s_crime", "Криминал и триллеры", listOf("криминал", "триллер")),
-            Triple("s_drama", "Драмы", listOf("драма")),
-            Triple("s_scifi", "Фантастика и фэнтези", listOf("фантастика", "фэнтези")),
-            Triple("s_comedy", "Комедии", listOf("комедия"))
-        )
+        val existingKeys = BuiltInSeriesCatalog.allSeries.map { it.title.lowercase() }.toSet()
+        val extraShows = allShows.filter { !existingKeys.contains(it.title.lowercase()) }
+        if (extraShows.isEmpty()) return@withContext builtInShelves
 
-        specs.mapNotNull { (id, title, genres) ->
-            val filtered = if (genres.isEmpty()) {
-                allShows.take(15)
-            } else {
-                allShows.filter { item -> genres.any { item.genre.contains(it, ignoreCase = true) } }.take(15)
-            }
-            if (filtered.isNotEmpty()) MediaShelf(id, title, filtered) else null
-        }
+        val extraShelf = MediaShelf("s_tvmaze_more", "Ещё популярные сериалы", extraShows.take(20))
+        builtInShelves + extraShelf
     }
 
     private suspend fun loadAnimeShelves(): Pair<List<MediaShelf>, Map<String, Int>> = withContext(Dispatchers.IO) {
@@ -196,15 +209,16 @@ object SearchAggregator {
         )
 
         coroutineScope {
+            val latestDeferred = async {
+                runCatching { AniLibriaCatalogClient.fetchLatestAndPopular() }
+                    .getOrDefault(emptyList<MediaSearchResult>() to emptyMap())
+            }
             val bestDeferred = async { AniLibriaCatalogClient.fetchCurated(bestAnimeQueries) }
             val sportsDeferred = async { AniLibriaCatalogClient.fetchCurated(sportsAnimeQueries) }
-            val latestDeferred = async {
-                runCatching { AniLibriaCatalogClient.fetchLatestAndPopular() }.getOrDefault(emptyList<MediaSearchResult>() to emptyMap())
-            }
 
+            val (latestItems, latestCounts) = latestDeferred.await()
             val (bestItems, bestCounts) = bestDeferred.await()
             val (sportsItems, sportsCounts) = sportsDeferred.await()
-            val (latestItems, latestCounts) = latestDeferred.await()
 
             val counts = mutableMapOf<String, Int>()
             counts.putAll(latestCounts)
@@ -232,6 +246,10 @@ object SearchAggregator {
                     }.take(16)
                 }
                 if (filtered.isNotEmpty()) shelves.add(MediaShelf(id, title, filtered))
+            }
+
+            if (shelves.isEmpty()) {
+                return@coroutineScope BuiltInAnimeCatalog.shelves() to BuiltInAnimeCatalog.episodeCounts
             }
 
             shelves to counts
@@ -274,6 +292,8 @@ object SearchAggregator {
         val localPool = SourcesConfig.directMovies.map { it.toMediaSearchResult() } +
             movieShelves.flatMap { it.items } +
             BuiltInMoviesCatalog.allMovies +
+            BuiltInSeriesCatalog.allSeries +
+            BuiltInAnimeCatalog.allAnime +
             seriesShelves.flatMap { it.items } +
             animeShelves.flatMap { it.items }
 
@@ -364,6 +384,7 @@ object SearchAggregator {
         val rawSeasons = loadSeasonsStructure(item)
         val isAnime = item.normalizedKey.startsWith("anilibria_") ||
             item.normalizedKey.startsWith("shiki_") ||
+            item.normalizedKey.startsWith("builtin_a") ||
             item.genre.lowercase().contains("аниме")
 
         val voiceoverNames = if (isAnime) {
@@ -469,7 +490,21 @@ object SearchAggregator {
             }
         }
 
-        val count = max(8, animeEpisodeCounts[item.normalizedKey] ?: 10)
+        BuiltInSeriesCatalog.seasonsFor(item.normalizedKey)?.let { seasonEpCounts ->
+            return@withContext seasonEpCounts.mapIndexed { idx, epCount ->
+                val eps = (1..epCount).map { epNum ->
+                    RawEpisodeInfo(epNum, "Серия $epNum", 45, fallbackPreview)
+                }
+                RawSeasonData(idx + 1, eps)
+            }
+        }
+
+        val count = max(
+            8,
+            animeEpisodeCounts[item.normalizedKey]
+                ?: BuiltInAnimeCatalog.episodeCounts[item.normalizedKey]
+                ?: 10
+        )
         val fallback = (1..count).map { RawEpisodeInfo(it, "Серия $it", 45, fallbackPreview) }
         listOf(RawSeasonData(1, fallback))
     }
@@ -721,6 +756,148 @@ private object BuiltInMoviesCatalog {
     }
 }
 
+// MARK: - Кураторский каталог сериалов (работает мгновенно, без VPN и API-ключей)
+
+private object BuiltInSeriesCatalog {
+    private val seasonCountsMap = mutableMapOf<String, List<Int>>()
+
+    private val foreignSeries: List<MediaSearchResult> = listOf(
+        make("s1", 404900, "Во все тяжкие", "Breaking Bad", "2008", 8.9, "криминал, драма, триллер", "Школьный учитель химии Уолтер Уайт узнаёт о смертельном диагнозе и решает обеспечить семью, начав варить метамфетамин.", listOf(7, 13, 13, 13, 17)),
+        make("s2", 571335, "Бесстыжие", "Shameless", "2011", 8.7, "драма, комедия", "Многодетный отец-одиночка Фрэнк Галлагер целыми днями пропадает в барах, а шестеро его детей учатся выживать самостоятельно в чикагском гетто.", listOf(12, 12, 12, 12, 12, 12, 12, 12, 14, 12, 13)),
+        make("s3", 277537, "Декстер", "Dexter", "2006", 8.3, "триллер, криминал, драма, детектив", "Декстер Морган — судмедэксперт полиции Майами и одновременно серийный убийца, охотящийся только на преступников, избежавших правосудия.", listOf(12, 12, 12, 12, 12, 12, 12, 12, 10)),
+        make("s4", 464963, "Игра престолов", "Game of Thrones", "2011", 9.0, "фэнтези, драма, боевик", "Семь благородных домов Вестероса ведут беспощадную борьбу за Железный трон, пока на Севере пробуждается древнее зло.", listOf(10, 10, 10, 10, 10, 10, 7, 7)),
+        make("s5", 796660, "Лучше звоните Соулу", "Better Call Saul", "2015", 8.4, "криминал, драма", "История превращения мелкого адвоката Джимми Макгилла в хитроумного криминального юриста Сола Гудмана.", listOf(10, 10, 10, 10, 10, 13)),
+        make("s6", 915196, "Очень странные дела", "Stranger Things", "2016", 8.4, "фантастика, фэнтези, триллер", "В тихом американском городке пропадает мальчик, и его друзья сталкиваются с тайными правительственными экспериментами и параллельным миром.", listOf(8, 9, 8, 9, 9)),
+        make("s7", 460586, "Пацаны", "The Boys", "2019", 8.3, "фантастика, боевик, криминал", "Отряд мстителей бросает вызов коррумпированным супергероям, злоупотребляющим своей властью и славой.", listOf(8, 8, 8, 8)),
+        make("s8", 716587, "Острые козырьки", "Peaky Blinders", "2013", 8.4, "криминал, драма", "Криминальный клан Шелби в послевоенном Бирмингеме 1920-х годов захватывает власть в городе и за его пределами.", listOf(6, 6, 6, 6, 6, 6)),
+        make("s9", 502838, "Шерлок", "Sherlock", "2010", 8.9, "детектив, триллер, драма", "Гениальный сыщик Шерлок Холмс и военный врач Джон Ватсон расследуют самые запутанные преступления в современном Лондоне.", listOf(3, 3, 4, 4)),
+        make("s10", 178710, "Доктор Хаус", "House, M.D.", "2004", 8.8, "драма, детектив", "Циничный, но гениальный диагност Грегори Хаус со своей командой спасает пациентов, от которых отказались все остальные врачи.", listOf(22, 24, 24, 16, 24, 21, 23, 22)),
+        make("s11", 79848, "Клан Сопрано", "The Sopranos", "1999", 8.8, "криминал, драма", "Босс мафии Северного Джерси Тони Сопрано пытается удержать баланс между криминальной империей, семьёй и визитами к психотерапевту.", listOf(13, 13, 13, 13, 13, 21)),
+        make("s12", 1227803, "Чернобыль", "Chernobyl", "2019", 8.8, "драма, история", "Хроника аварии на Чернобыльской АЭС в апреле 1986 года и подвига ликвидаторов, предотвративших ещё большую катастрофу.", listOf(5)),
+        make("s13", 4445150, "Аркейн", "Arcane", "2021", 8.7, "фантастика, фэнтези, боевик", "Сёстры Вай и Джинкс оказываются по разные стороны баррикад в мире магии, технологий и уличной борьбы Пилтовера и Зауна.", listOf(9, 9)),
+        make("s14", 685246, "Рик и Морти", "Rick and Morty", "2013", 9.0, "фантастика, комедия", "Безумный учёный Рик Санчез и его внук Морти отправляются в опасные и абсурдные путешествия по мультивселенной.", listOf(11, 10, 10, 10, 12, 11, 10, 10)),
+        make("s15", 839458, "Одни из нас", "The Last of Us", "2023", 8.0, "фантастика, драма, триллер", "Контрабандист Джоэл сопровождает девочку Элли через постапокалиптическую Америку в поисках лекарства от пандемии.", listOf(9, 7)),
+        make("s16", 1394131, "Фоллаут", "Fallout", "2024", 8.0, "фантастика, боевик, приключения", "Спустя двести лет после ядерной войны девушка из подземного убежища выходит на опасную поверхность пустошей.", listOf(8)),
+        make("s17", 4365427, "Уэнсдей", "Wednesday", "2022", 8.0, "фэнтези, детектив, комедия", "Уэнсдей Аддамс поступает в академию Невермор, где учится управлять своими способностями и расследует серию загадочных убийств.", listOf(8, 8)),
+        make("s18", 681831, "Настоящий детектив", "True Detective", "2014", 8.7, "детектив, триллер, криминал", "Два детектива в Луизиане на протяжении семнадцати лет расследуют мрачное ритуальное убийство.", listOf(8, 8, 8, 6)),
+        make("s19", 1046206, "Бумажный дом", "La Casa de Papel", "2017", 8.1, "криминал, триллер, боевик", "Загадочный Профессор собирает команду авантюристов для идеального ограбления Королевского монетного двора Испании.", listOf(13, 9, 8, 8, 10)),
+        make("s20", 1032606, "Тьма", "Dark", "2017", 8.1, "фантастика, триллер, детектив", "Исчезновение детей в маленьком немецком городке раскрывает тайную связь четырёх семей и путешествий во времени.", listOf(10, 8, 8)),
+        make("s21", 682255, "Викинги", "Vikings", "2013", 8.2, "история, боевик, драма", "Сага о легендарном скандинавском воине Рагнаре Лодброке, поднявшемся из простых земледельцев в конунги.", listOf(9, 10, 10, 20, 20, 22)),
+        make("s22", 508161, "Ходячие мертвецы", "The Walking Dead", "2010", 8.0, "триллер, драма", "Шериф Рик Граймс просыпается после комы в мире, захваченном зомби, и пытается спасти выживших.", listOf(6, 13, 16, 16, 16, 16, 16, 16, 16, 22, 24)),
+        make("s23", 178707, "Сверхъестественное", "Supernatural", "2005", 8.2, "фэнтези, триллер, детектив", "Братья Сэм и Дин Винчестеры колесят по Америке на старой Импале и охотятся на нечисть.", listOf(22, 22, 16, 22, 22, 22, 23, 23, 23, 23, 23, 23, 23, 20, 20)),
+        make("s24", 77044, "Друзья", "Friends", "1994", 9.2, "комедия, мелодрама", "Шестеро друзей живут по соседству на Манхэттене, делятся мечтами, строят карьеру и влюбляются.", listOf(24, 24, 25, 24, 24, 25, 24, 24, 23, 17)),
+        make("s25", 253245, "Офис", "The Office", "2005", 8.5, "комедия", "Псевдодокументальная хроника трудовых будней филиала бумажной компании Dunder Mifflin под руководством Майкла Скотта.", listOf(6, 22, 25, 19, 28, 26, 27, 24, 27)),
+        make("s26", 195523, "Мир Дикого Запада", "Westworld", "2016", 8.0, "фантастика, триллер, драма", "В футуристическом парке развлечений андроиды начинают обретать сознание и вспоминать прошлые жизни.", listOf(10, 10, 8, 8))
+    )
+
+    private val russianSeries: List<MediaSearchResult> = listOf(
+        make("s101", 5304403, "Слово пацана. Кровь на асфальте", "Slovo patsana", "2023", 8.2, "криминал, драма", "Конец 1980-х в Казани: четырнадцатилетний школьник Андрей, уставший от давления уличных хулиганов, вступает в молодёжную группировку.", listOf(9)),
+        make("s102", 77039, "Бригада", "Brigada", "2002", 8.4, "криминал, драма, боевик", "История четырёх друзей детства, превратившихся в одну из самых влиятельных криминальных группировок России 1990-х.", listOf(15)),
+        make("s103", 687595, "Кухня", "Kuhnya", "2012", 8.2, "комедия, мелодрама", "Молодой повар Макс Лавров устраивается в элитный московский ресторан под началом эксцентричного шефа Виктора Баринова.", listOf(20, 20, 20, 20, 20, 20)),
+        make("s104", 820638, "Мажор", "Silver Spoon", "2014", 8.2, "криминал, драма, детектив", "Избалованный сын олигарха Игорь Соколовский попадает на службу в обычное отделение полиции и раскрывает тайну гибели матери.", listOf(12, 12, 16, 8)),
+        make("s105", 838050, "Метод", "The Method", "2015", 8.2, "триллер, детектив, криминал", "Загадочный следователь Родион Меглин раскрывает дела самых опасных маньяков, скрывая собственный тёмный секрет.", listOf(16, 16)),
+        make("s106", 1100777, "Триггер", "Trigger", "2018", 8.5, "драма, триллер", "Психолог Артём Стрелецкий практикует шоковую терапию, провоцируя клиентов ради быстрого исцеления.", listOf(16, 16, 8)),
+        make("s107", 1224067, "Вампиры средней полосы", "Vampires of Midland", "2021", 8.3, "комедия, детектив, фэнтези", "В тихом Смоленске веками живёт мирная семья вампиров, пока в городе не находят обескровленных людей.", listOf(8, 8))
+    )
+
+    val allSeries: List<MediaSearchResult> = foreignSeries + russianSeries
+
+    fun shelves(): List<MediaShelf> = listOf(
+        MediaShelf("bs_pop", "Популярные сериалы", allSeries.take(15)),
+        MediaShelf("bs_ru", "Российские сериалы", russianSeries),
+        MediaShelf("bs_crime", "Криминал и триллеры", allSeries.filter { it.genre.contains("криминал") || it.genre.contains("триллер") }.take(20)),
+        MediaShelf("bs_drama", "Драмы и детективы", allSeries.filter { it.genre.contains("драма") || it.genre.contains("детектив") }.take(20)),
+        MediaShelf("bs_scifi", "Фантастика и фэнтези", allSeries.filter { it.genre.contains("фантастика") || it.genre.contains("фэнтези") }.take(20)),
+        MediaShelf("bs_comedy", "Комедии", allSeries.filter { it.genre.contains("комедия") }.take(20))
+    ).filter { it.items.isNotEmpty() }
+
+    fun seasonsFor(normalizedKey: String): List<Int>? = seasonCountsMap[normalizedKey]
+
+    private fun make(
+        id: String,
+        kpId: Int,
+        title: String,
+        orig: String,
+        year: String,
+        rating: Double,
+        genre: String,
+        desc: String,
+        seasonEpCounts: List<Int>
+    ): MediaSearchResult {
+        val key = "builtin_$id"
+        seasonCountsMap[key] = seasonEpCounts
+        val posterURL = "https://kinopoiskapiunofficial.tech/images/posters/kp/$kpId.jpg"
+        return MediaSearchResult(
+            id = key,
+            normalizedKey = key,
+            providerName = "Сериалы",
+            title = title,
+            originalTitle = orig,
+            year = year,
+            rating = rating,
+            genre = genre,
+            description = desc,
+            isSeries = true,
+            posterURL = posterURL,
+            backdropURL = posterURL,
+            pageURL = "https://rutube.ru"
+        )
+    }
+}
+
+// MARK: - Резервный каталог аниме (если AniLibria временно недоступна / rate-limit)
+
+private object BuiltInAnimeCatalog {
+    val episodeCounts = mutableMapOf<String, Int>()
+
+    val allAnime: List<MediaSearchResult> = listOf(
+        make("a1", 749374, "Атака титанов", "Shingeki no Kyojin", "2013", 8.7, "экшен, фэнтези, драма, сёнэн", "Человечество укрылось за тремя гигантскими стенами от пожирающих людей титанов, но однажды падает внешняя стена Мария.", 25),
+        make("a2", 406148, "Тетрадь смерти", "Death Note", "2006", 8.6, "детектив, триллер, сёнэн", "Старшеклассник Лайт Ягами находит тетрадь бога смерти, способную убить любого, чьё имя в неё вписать.", 37),
+        make("a3", 464275, "Стальной алхимик: Братство", "Fullmetal Alchemist: Brotherhood", "2009", 8.9, "экшен, приключения, фэнтези, сёнэн", "Братья Эдвард и Альфонс Элрики ищут Философский камень, чтобы вернуть свои тела после неудачной трансмутации.", 64),
+        make("a4", 1345655, "Магическая битва", "Jujutsu Kaisen", "2020", 8.3, "экшен, фэнтези, сёнэн", "Юдзи Итадори проглатывает проклятый палец короля проклятий и поступает в Токийский магический техникум.", 24),
+        make("a5", 1234935, "Клинок, рассекающий демонов", "Kimetsu no Yaiba", "2019", 8.2, "экшен, фэнтези, сёнэн", "Тандзиро Камадо становится истребителем демонов, чтобы отомстить за семью и вернуть сестре Незуко человеческий облик.", 26),
+        make("a6", 4442573, "Человек-бензопила", "Chainsaw Man", "2022", 8.2, "экшен, фэнтези, сёнэн", "Бедный парень Дэндзи сливается с демоном-бензопилой Почита и начинает охотиться на демонов.", 12),
+        make("a7", 841928, "Волейбол!!", "Haikyuu!!", "2014", 8.6, "спорт, комедия, сёнэн", "Шоё Хината мечтает стать волейбольным асом и вместе со своим бывшим соперником Кагэямой возрождает школьный клуб Карасуно.", 25)
+    )
+
+    fun shelves(): List<MediaShelf> = listOf(
+        MediaShelf("ba_best", "Лучшие аниме", allAnime),
+        MediaShelf("ba_action", "Экшен и фэнтези", allAnime.filter { it.genre.contains("экшен") || it.genre.contains("фэнтези") }),
+        MediaShelf("ba_sports", "Спортивные аниме", allAnime.filter { it.genre.contains("спорт") })
+    ).filter { it.items.isNotEmpty() }
+
+    private fun make(
+        id: String,
+        kpId: Int,
+        title: String,
+        orig: String,
+        year: String,
+        rating: Double,
+        genre: String,
+        desc: String,
+        epCount: Int
+    ): MediaSearchResult {
+        val key = "builtin_$id"
+        episodeCounts[key] = epCount
+        val posterURL = "https://kinopoiskapiunofficial.tech/images/posters/kp/$kpId.jpg"
+        return MediaSearchResult(
+            id = key,
+            normalizedKey = key,
+            providerName = "Аниме",
+            title = title,
+            originalTitle = orig,
+            year = year,
+            rating = rating,
+            genre = genre,
+            description = desc,
+            isSeries = true,
+            posterURL = posterURL,
+            backdropURL = posterURL,
+            pageURL = "https://anilibria.top"
+        )
+    }
+}
+
 // MARK: - AniLibria API v1
 
 private object AniLibriaCatalogClient {
@@ -732,18 +909,23 @@ private object AniLibriaCatalogClient {
         val streamURL: String?
     )
 
+    private val requestSemaphore = Semaphore(3)
+
     suspend fun fetchCurated(queries: List<String>): Pair<List<MediaSearchResult>, Map<String, Int>> = coroutineScope {
         val ordered = queries.mapIndexed { idx, query ->
             async {
-                val (found, counts) = runCatching { search(query) }.getOrDefault(emptyList<MediaSearchResult>() to emptyMap())
-                if (found.isEmpty()) return@async Triple(idx, null as MediaSearchResult?, 0)
-                val normQ = query.lowercase().replace('ё', 'е')
-                val exact = found.filter {
-                    it.title.lowercase().replace('ё', 'е').contains(normQ) ||
-                        it.originalTitle.lowercase().contains(normQ)
-                }.minByOrNull { it.year.toIntOrNull() ?: 9999 }
-                val chosen = exact ?: found.first()
-                Triple(idx, chosen, counts[chosen.normalizedKey] ?: 12)
+                requestSemaphore.withPermit {
+                    delay(60)
+                    val (found, counts) = runCatching { search(query) }.getOrDefault(emptyList<MediaSearchResult>() to emptyMap())
+                    if (found.isEmpty()) return@withPermit Triple(idx, null as MediaSearchResult?, 0)
+                    val normQ = query.lowercase().replace('ё', 'е')
+                    val exact = found.filter {
+                        it.title.lowercase().replace('ё', 'е').contains(normQ) ||
+                            it.originalTitle.lowercase().contains(normQ)
+                    }.minByOrNull { it.year.toIntOrNull() ?: 9999 }
+                    val chosen = exact ?: found.first()
+                    Triple(idx, chosen, counts[chosen.normalizedKey] ?: 12)
+                }
             }
         }.awaitAll()
 
@@ -761,8 +943,16 @@ private object AniLibriaCatalogClient {
 
     fun fetchLatestAndPopular(): Pair<List<MediaSearchResult>, Map<String, Int>> {
         val url = "https://anilibria.top/api/v1/anime/catalog/releases?limit=40&page=1"
-        HttpClientProvider.client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            val root = JSONObject(resp.body?.string().orEmpty())
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+        HttpClientProvider.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList<MediaSearchResult>() to emptyMap()
+            val body = resp.body?.string()?.trim().orEmpty()
+            if (!body.startsWith("{")) return emptyList<MediaSearchResult>() to emptyMap()
+            val root = JSONObject(body)
             val data = root.optJSONArray("data") ?: JSONArray()
             return mapReleases(data)
         }
@@ -773,8 +963,16 @@ private object AniLibriaCatalogClient {
             .appendQueryParameter("query", query)
             .build()
             .toString()
-        HttpClientProvider.client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            val data = JSONArray(resp.body?.string().orEmpty())
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+        HttpClientProvider.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList<MediaSearchResult>() to emptyMap()
+            val body = resp.body?.string()?.trim().orEmpty()
+            if (!body.startsWith("[")) return emptyList<MediaSearchResult>() to emptyMap()
+            val data = JSONArray(body)
             return mapReleases(data)
         }
     }
@@ -1118,11 +1316,18 @@ private object TVMazeClient {
 
     fun fetchTopCatalog(): List<MediaSearchResult> {
         val url = "https://api.tvmaze.com/shows?page=0"
-        HttpClientProvider.client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            val arr = JSONArray(resp.body?.string().orEmpty())
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+            .build()
+        HttpClientProvider.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val body = resp.body?.string()?.trim().orEmpty()
+            if (!body.startsWith("[")) return emptyList()
+            val arr = JSONArray(body)
             val shows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
             val filtered = shows.filter { show ->
-                val avg = show.optJSONObject("rating")?.optDouble("average", 0.0) ?: 0.0
+                val avg = safeDouble(show.optJSONObject("rating"), "average", 0.0)
                 val img = show.optJSONObject("image")
                 val hasImg = img != null && (!img.optString("original").isEmpty() || !img.optString("medium").isEmpty())
                 avg >= 7.5 && hasImg
@@ -1130,7 +1335,7 @@ private object TVMazeClient {
                 compareByDescending<JSONObject> {
                     RussianTextHelper.knownRussianTitle(it.optString("name")) != null
                 }.thenByDescending {
-                    it.optJSONObject("rating")?.optDouble("average", 0.0) ?: 0.0
+                    safeDouble(it.optJSONObject("rating"), "average", 0.0)
                 }
             ).take(40)
 
@@ -1141,8 +1346,15 @@ private object TVMazeClient {
     suspend fun searchRussianFriendly(query: String): List<MediaSearchResult> = withContext(Dispatchers.IO) {
         val engQuery = RussianTextHelper.translateQueryToEnglish(query)
         val url = "https://api.tvmaze.com/search/shows?q=${Uri.encode(engQuery)}"
-        val shows = HttpClientProvider.client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            val arr = JSONArray(resp.body?.string().orEmpty())
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+            .build()
+        val shows = HttpClientProvider.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use emptyList<JSONObject>()
+            val body = resp.body?.string()?.trim().orEmpty()
+            if (!body.startsWith("[")) return@use emptyList()
+            val arr = JSONArray(body)
             (0 until arr.length()).take(10).mapNotNull { arr.optJSONObject(it)?.optJSONObject("show") }
         }
         coroutineScope {
@@ -1150,6 +1362,12 @@ private object TVMazeClient {
                 async { idx to mapShow(show, translate = true) }
             }.awaitAll().sortedBy { it.first }.map { it.second }
         }
+    }
+
+    private fun safeDouble(obj: JSONObject?, key: String, fallback: Double): Double {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return fallback
+        val v = obj.optDouble(key, fallback)
+        return if (v.isNaN() || v.isInfinite()) fallback else v
     }
 
     suspend fun fetchRussianEpisodes(showId: Int): List<TVMazeSeason> = withContext(Dispatchers.IO) {
@@ -1209,7 +1427,7 @@ private object TVMazeClient {
         } else {
             null
         }
-        val avg = show.optJSONObject("rating")?.optDouble("average", 7.6) ?: 7.6
+        val avg = safeDouble(show.optJSONObject("rating"), "average", 7.6)
         val rating = if (avg > 0.0) avg else 7.6
 
         return MediaSearchResult(
