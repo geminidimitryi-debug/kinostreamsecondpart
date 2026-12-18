@@ -19,6 +19,8 @@ KinoStream Sync Server
     smtp.username  — полный адрес ящика, например vasya@yandex.ru
     smtp.password  — ПАРОЛЬ ПРИЛОЖЕНИЯ из Яндекс ID (не обычный пароль от почты!)
     smtp.from_email — адрес отправителя (обычно совпадает с username)
+Секретные значения можно положить в соседний файл config.local.json (он в .gitignore
+и не попадает в git) — его поля перекрывают config.json.
 Эти же значения можно задать переменными окружения:
     KINOSTREAM_SMTP_USER, KINOSTREAM_SMTP_PASSWORD, KINOSTREAM_SMTP_FROM
 
@@ -37,6 +39,7 @@ import os
 import re
 import secrets
 import smtplib
+import socket
 import sqlite3
 import ssl
 import sys
@@ -70,12 +73,31 @@ DEBUG_CODE_MODE = False
 # Конфигурация
 # ----------------------------------------------------------------------------
 
+def _merge_config(cfg: Dict[str, Any], override: Dict[str, Any]) -> None:
+    """Рекурсивно накладывает override на cfg (для config.local.json и т.п.)."""
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+            _merge_config(cfg[key], value)
+        else:
+            cfg[key] = value
+
+
 def load_config(path: Optional[Path] = None) -> Dict[str, Any]:
     cfg_path = path or DEFAULT_CONFIG_PATH
     cfg: Dict[str, Any] = {}
     if cfg_path.exists():
         with open(cfg_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
+    # Необязательный локальный файл с секретами (почта и т.п.), не попадает в git.
+    local_path = cfg_path.parent / "config.local.json"
+    if local_path.exists():
+        try:
+            with open(local_path, "r", encoding="utf-8") as f:
+                local_cfg = json.load(f)
+            if isinstance(local_cfg, dict):
+                _merge_config(cfg, local_cfg)
+        except (OSError, ValueError) as exc:
+            print(f"[KinoStream] Не удалось прочитать {local_path.name}: {exc}", flush=True)
     smtp = cfg.setdefault("smtp", {})
     smtp.setdefault("host", "smtp.yandex.ru")
     smtp.setdefault("port", 465)
@@ -757,6 +779,33 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("OPTIONS")
 
 
+def detect_local_ips() -> List[str]:
+    """Возвращает IPv4-адреса этого компьютера в локальной сети (для адреса сервера в приложениях)."""
+    ips: List[str] = []
+
+    def add(ip: str) -> None:
+        if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+            ips.append(ip)
+
+    # Основной сетевой интерфейс (UDP-connect пакетов не отправляет).
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("8.8.8.8", 80))
+            add(sock.getsockname()[0])
+        finally:
+            sock.close()
+    except OSError:
+        pass
+    # Остальные адреса (Wi-Fi, Ethernet, Tailscale и т.п.).
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            add(str(info[4][0]))
+    except OSError:
+        pass
+    return ips
+
+
 def main() -> None:
     global CONFIG, DEBUG_CODE_MODE
     parser = argparse.ArgumentParser(description="KinoStream Sync Server")
@@ -792,8 +841,26 @@ def main() -> None:
     host = str(CONFIG.get("host") or "0.0.0.0")
     port = int(CONFIG.get("port") or 8080)
     ThreadingHTTPServer.allow_reuse_address = True
-    httpd = ThreadingHTTPServer((host, port), Handler)
-    print(f"[KinoStream] Сервер запущен: http://{host}:{port}  (для телефонов используйте IP ноутбука в локальной сети)", flush=True)
+    try:
+        httpd = ThreadingHTTPServer((host, port), Handler)
+    except OSError as exc:
+        print(f"[KinoStream] Не удалось открыть порт {port}: {exc}", flush=True)
+        print(
+            f"            Возможно, порт {port} уже занят другой программой (например, сайтом).\n"
+            f"            Измените \"port\" в config.json на другой (например, 8090) и запустите сервер снова,\n"
+            f"            а в приложениях укажите адрес с этим портом: http://IP:8090.",
+            flush=True,
+        )
+        raise SystemExit(1)
+    print(f"[KinoStream] Сервер запущен на этом компьютере: http://127.0.0.1:{port}/api/health", flush=True)
+    if host in ("0.0.0.0", "::", ""):
+        ips = detect_local_ips()
+        if ips:
+            print("[KinoStream] Адрес для приложений (Настройки -> Аккаунт и синхронизация -> Адрес сервера):", flush=True)
+            for ip in ips:
+                print(f"           http://{ip}:{port}", flush=True)
+        else:
+            print("[KinoStream] Не удалось определить IP автоматически. Введите в командной строке ipconfig и возьмите IPv4-адрес.", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
