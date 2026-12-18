@@ -1,0 +1,4 @@
+# Единые окончания строк для скриптов (важно для запуска .bat в Windows и .sh в Unix)
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.sh text eol=lf
