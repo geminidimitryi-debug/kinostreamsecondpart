@@ -90,10 +90,17 @@ pc/
 ├── data/catalog.js      каталог из Android-версии (генерируется tools/generate_catalog.py из MediaProvider.kt)
 ├── data/catalog.json    тот же каталог в JSON
 ├── vendor/hls.min.js    hls.js 1.5.20 (локально, без интернета)
+├── fonts/               Inter 400–800 (woff2, кириллица + латиница, лицензия SIL OFL) — аналог SF Pro
 └── tools/generate_catalog.py  генератор каталога из MediaProvider.kt
 ```
 
 ### Технические детали
+
+* **Шрифт.** Единый шрифт во всём приложении (включая поля ввода и кнопки): сначала установленный
+  `SF Pro Display / SF Pro Text / SF Pro`, затем встроенный `Inter` (свободный аналог SF Pro, файлы
+  в `pc/fonts`, интернет не нужен), на macOS — системный SF Pro через `-apple-system`
+  (`html[data-platform="darwin"]`). Размеры и насыщенности сведены к единой шкале
+  (13 / 14 / 15 / 17 / 18 / 20 / 30 px; 400 / 600 / 700), цифры таймкодов и рейтингов табличные.
 
 * **User-Agent.** Окно Electron использует User-Agent мобильного Safari (iPhone), как и Android-версия:
   CDN datavex (`cdnr.interkh.com`) отдаёт сегменты HLS только с мобильным User-Agent, с обычным

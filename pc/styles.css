@@ -2,7 +2,139 @@
    Стеклянный эффект используется только на интерактивных элементах, плеере и панелях навигации;
    карточки, обложки, списки и настройки — обычные тёмные. */
 
+/* ------------------------------------------------------------------ */
+/*  Шрифт                                                              */
+/*  На macOS/iOS используется системный SF Pro (если установлен),      */
+/*  на Windows — встроенный Inter (свободный аналог SF Pro, лицензия   */
+/*  SIL OFL). Файлы лежат в pc/fonts, интернет для шрифтов не нужен.   */
+/* ------------------------------------------------------------------ */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-ext-400-normal.woff2") format("woff2");
+  unicode-range: U+0460-052F, U+1C80-1C88, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-400-normal.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/inter-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-ext-500-normal.woff2") format("woff2");
+  unicode-range: U+0460-052F, U+1C80-1C88, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-500-normal.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/inter-latin-500-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-ext-600-normal.woff2") format("woff2");
+  unicode-range: U+0460-052F, U+1C80-1C88, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-600-normal.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("fonts/inter-latin-600-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-ext-700-normal.woff2") format("woff2");
+  unicode-range: U+0460-052F, U+1C80-1C88, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-700-normal.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("fonts/inter-latin-700-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-ext-800-normal.woff2") format("woff2");
+  unicode-range: U+0460-052F, U+1C80-1C88, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("fonts/inter-cyrillic-800-normal.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("fonts/inter-latin-800-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
+  /* Порядок: установленный SF Pro (Windows/Linux) → встроенный Inter (аналог SF Pro,
+     всегда есть в приложении) → системные шрифты как крайний запас. */
+  --font-sans: "SF Pro Display", "SF Pro Text", "SF Pro", "Inter",
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --bg: #0a0a0a;
   --surface: #141416;
   --card: #1a1a1c;
@@ -19,6 +151,12 @@
   --shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
 }
 
+/* macOS: настоящий системный SF Pro (через системный алиас Chromium/Safari). */
+html[data-platform="darwin"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+    "Inter", "Helvetica Neue", Arial, sans-serif;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -29,11 +167,19 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-family: var(--font-sans);
   font-size: 15px;
-  line-height: 1.35;
+  line-height: 1.4;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   user-select: none;
+}
+
+/* Все элементы управления наследуют общий шрифт — текст не «прыгает» между частями приложения. */
+button, input, textarea, select {
+  font-family: inherit;
 }
 
 input, textarea {
@@ -41,7 +187,6 @@ input, textarea {
 }
 
 button {
-  font-family: inherit;
   color: inherit;
 }
 
@@ -87,7 +232,7 @@ img {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-weight: 800;
+  font-weight: 700;
   font-size: 19px;
   color: #fff;
   background: linear-gradient(135deg, var(--accent), var(--accent2));
@@ -223,16 +368,16 @@ img {
 }
 
 .view-title {
-  margin: 0 0 4px;
+  margin: 0 0 6px;
   font-size: 30px;
-  font-weight: 800;
-  letter-spacing: -0.3px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .view-subtitle {
   margin: 0;
   color: var(--text2);
-  font-size: 14px;
+  font-size: 15px;
 }
 
 /* Вкладки категорий (стеклянные интерактивные элементы) */
@@ -282,8 +427,8 @@ img {
 .shelf-title {
   margin: 0 0 12px;
   font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.1px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .shelf-row {
@@ -355,7 +500,7 @@ img {
   align-items: center;
   justify-content: center;
   font-size: 42px;
-  font-weight: 800;
+  font-weight: 700;
   color: rgba(255, 255, 255, 0.12);
   background: linear-gradient(150deg, #202024, #131316 70%);
 }
@@ -808,15 +953,15 @@ img {
 .detail-title {
   margin: 0;
   font-size: 30px;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.15;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.02em;
 }
 
 .detail-orig {
   margin-top: 4px;
   color: var(--text2);
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .detail-meta {
@@ -845,7 +990,7 @@ img {
 .detail-desc {
   margin: 16px 0 0;
   color: #c9c9d1;
-  font-size: 14.5px;
+  font-size: 15px;
   line-height: 1.55;
   max-width: 720px;
 }
@@ -872,7 +1017,7 @@ img {
 
 .detail-episodes-title {
   font-size: 18px;
-  font-weight: 700;
+  font-weight: 600;
   margin: 0 0 12px;
 }
 
@@ -941,7 +1086,7 @@ img {
 }
 
 .ep-btn .ep-name {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text2);
   white-space: nowrap;
   overflow: hidden;
@@ -1339,7 +1484,7 @@ img {
 
 .card-desc {
   margin: 0 0 18px;
-  font-size: 13.5px;
+  font-size: 14px;
   color: var(--text2);
   line-height: 1.5;
 }
@@ -1351,10 +1496,10 @@ img {
 .field label {
   display: block;
   margin-bottom: 6px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text2);
-  letter-spacing: 0.2px;
+  letter-spacing: 0.01em;
 }
 
 .input {
@@ -1507,13 +1652,13 @@ img {
 }
 
 .info-row .i-title {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
 }
 
 .info-row .i-desc {
   margin-top: 2px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text2);
   line-height: 1.45;
 }
@@ -1524,7 +1669,7 @@ img {
   background: #232329;
   color: #ffb07a;
   font-family: Consolas, "Courier New", monospace;
-  font-size: 12.5px;
+  font-size: 13px;
   user-select: text;
 }
 
@@ -1595,4 +1740,24 @@ img {
   .account-badge {
     padding: 5px;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Цифры и служебные подписи                                          */
+/* ------------------------------------------------------------------ */
+
+.time,
+.rating-badge,
+.lib-progress-text,
+.ep-btn .ep-num,
+.debug-code,
+.score-pill {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.lib-title,
+.card-title,
+.player-title {
+  letter-spacing: -0.01em;
 }

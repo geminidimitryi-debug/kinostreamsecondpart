@@ -1324,6 +1324,10 @@
   function init() {
     if (window.ks && typeof window.ks.appInfo === 'function') {
       window.ks.appInfo().then(function (info) {
+        if (info && info.platform) {
+          // На macOS системный SF Pro доступен только через -apple-system (см. styles.css).
+          document.documentElement.dataset.platform = info.platform;
+        }
         if (info && info.appVersion) {
           appVersion = info.appVersion;
           if (ui.view === 'settings') renderSettings();
