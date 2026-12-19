@@ -21,6 +21,7 @@ function createWindow() {
     minHeight: 640,
     backgroundColor: '#0a0a0a',
     title: 'KinoStream',
+    icon: path.join(__dirname, 'assets', 'icon.ico'),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {

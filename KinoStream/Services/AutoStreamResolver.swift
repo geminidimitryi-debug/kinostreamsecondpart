@@ -1,5 +1,12 @@
 import Foundation
 
+struct StreamQualityOption: Identifiable, Hashable, Sendable {
+    var id: String { label }
+    let label: String
+    let height: Int
+    let url: URL
+}
+
 struct ResolvedVideo: Identifiable, Hashable, Sendable {
     let id: String
     let sourceName: String
@@ -8,6 +15,7 @@ struct ResolvedVideo: Identifiable, Hashable, Sendable {
     let embedURL: URL
     let directStreamURL: URL?
     var streamHeaders: [String: String]? = nil
+    var qualityOptions: [StreamQualityOption] = []
     let score: Int
 
     var formattedDuration: String {

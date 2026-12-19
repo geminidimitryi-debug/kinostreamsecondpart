@@ -25,6 +25,7 @@ object PlayerSettings {
         const val SHAMELESS_SITE_TEMPLATE = "kp_shamelessSiteTemplate"
         const val DEXTER_SITE_TEMPLATE = "kp_dexterSiteTemplate"
         const val DEFAULT_SOURCE_RAW = "kp_defaultSourceRaw"
+        const val PREFERRED_QUALITY = "kp_preferredVideoQuality"
         const val GITHUB_REPO = "kp_githubRepo"
         const val GITHUB_TOKEN = "kp_githubToken"
     }
@@ -57,6 +58,8 @@ object PlayerSettings {
         private set
     var defaultSourceRaw by mutableStateOf("auto")
         private set
+    var preferredVideoQuality by mutableStateOf("auto")
+        private set
     var githubRepo by mutableStateOf("")
         private set
     var githubToken by mutableStateOf("")
@@ -84,6 +87,7 @@ object PlayerSettings {
         dexterSiteTemplate = savedDexter.ifEmpty { SourcesConfig.defaultDexterSiteTemplate }
 
         defaultSourceRaw = prefs.getString(Keys.DEFAULT_SOURCE_RAW, "auto") ?: "auto"
+        preferredVideoQuality = prefs.getString(Keys.PREFERRED_QUALITY, "auto") ?: "auto"
         githubRepo = prefs.getString(Keys.GITHUB_REPO, "") ?: ""
         githubToken = prefs.getString(Keys.GITHUB_TOKEN, "") ?: ""
     }
@@ -155,6 +159,11 @@ object PlayerSettings {
     fun updateDexterSiteTemplate(value: String) {
         dexterSiteTemplate = value
         prefs.edit().putString(Keys.DEXTER_SITE_TEMPLATE, value).apply()
+    }
+
+    fun updatePreferredVideoQuality(value: String) {
+        preferredVideoQuality = value
+        prefs.edit().putString(Keys.PREFERRED_QUALITY, value).apply()
     }
 
     val effectiveTMDBKey: String

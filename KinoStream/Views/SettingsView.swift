@@ -1,14 +1,55 @@
 import SwiftUI
 
 struct SettingsView: View {
+    var onOpenAccount: (() -> Void)? = nil
+    @ObservedObject private var account = AccountSync.shared
     @State private var settings = PlayerSettings.shared
     @State private var savedHint = false
 
     var body: some View {
         NavigationStack {
             List {
-                // MARK: - Аккаунт и синхронизация (Android / iOS / ПК)
-                AccountSettingsSection()
+                // MARK: - Компактная строка статуса аккаунта (панель входа — в правом верхнем углу)
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: account.isLoggedIn ? "person.crop.circle.fill" : "person.crop.circle")
+                            .font(.title2)
+                            .foregroundStyle(KPTheme.accentOrange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(account.isLoggedIn ? (account.user?.email ?? "Вы вошли") : "Не выполнен вход")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text(account.isLoggedIn ? "История синхронизируется" : "Нажмите кнопку в правом верхнем углу")
+                                .font(.caption)
+                                .foregroundStyle(KPTheme.textSecondary)
+                        }
+                        Spacer()
+                        Button(account.isLoggedIn ? "Открыть" : "Войти") {
+                            onOpenAccount?()
+                        }
+                        .font(.caption.bold())
+                        .foregroundStyle(KPTheme.accentOrangeLight)
+                    }
+                } header: {
+                    Text("Аккаунт и синхронизация")
+                }
+                .listRowBackground(KPTheme.surface)
+
+                // MARK: - Качество видео
+                Section {
+                    Picker("Предпочитаемое качество", selection: $settings.preferredVideoQuality) {
+                        Text("Авто").tag("auto")
+                        Text("1080p").tag("1080")
+                        Text("720p").tag("720")
+                        Text("480p").tag("480")
+                        Text("360p").tag("360")
+                    }
+                } header: {
+                    Text("Качество видео")
+                } footer: {
+                    Text("Применяется при запуске новых видео; также можно переключать качество прямо в плеере.")
+                }
+                .listRowBackground(KPTheme.surface)
 
                 // MARK: - Источники (VK, RuTube, Аниме, Бесстыжие и Декстер)
                 Section {

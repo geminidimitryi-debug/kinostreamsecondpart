@@ -14,6 +14,7 @@ struct CustomApplePlayerView: View {
     let currentVoiceoverName: String
     let hasNextEpisode: Bool
     var headers: [String: String]? = nil
+    var qualityOptions: [StreamQualityOption] = []
     var onPlaybackFailed: (() -> Void)? = nil
     let onSwitchVoiceover: (VoiceoverStreamOption) -> Void
     let onNextEpisode: () -> Void
@@ -62,15 +63,15 @@ struct CustomApplePlayerView: View {
         .onAppear {
             controller.onProgress = onProgress
             controller.onPlaybackFailed = onPlaybackFailed
-            controller.load(url: url, headers: headers, startTime: startTimeSeconds)
+            controller.loadWithQualities(masterURL: url, explicitQualities: qualityOptions, headers: headers, startTime: startTimeSeconds)
             scheduleAutoHide()
         }
         .onChange(of: url) { _, newURL in
-            controller.load(url: newURL, headers: headers, startTime: startTimeSeconds)
+            controller.loadWithQualities(masterURL: newURL, explicitQualities: qualityOptions, headers: headers, startTime: startTimeSeconds)
             scheduleAutoHide()
         }
         .onChange(of: episodeKey) { _, _ in
-            controller.load(url: url, headers: headers, startTime: startTimeSeconds)
+            controller.loadWithQualities(masterURL: url, explicitQualities: qualityOptions, headers: headers, startTime: startTimeSeconds)
             scheduleAutoHide()
         }
         .onChange(of: seekCommand) { _, cmd in
@@ -165,6 +166,43 @@ struct CustomApplePlayerView: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 38, height: 38)
                                 .kpGlass(in: Circle())
+                        }
+                    }
+
+                    // Качество видео
+                    if controller.availableQualities.count > 1 {
+                        Menu {
+                            if controller.canUseAutoQuality {
+                                Button {
+                                    controller.selectQuality(nil)
+                                    scheduleAutoHide()
+                                } label: {
+                                    if controller.selectedQualityLabel == "Авто" {
+                                        Label("Авто", systemImage: "checkmark")
+                                    } else {
+                                        Text("Авто")
+                                    }
+                                }
+                            }
+                            ForEach(controller.availableQualities) { opt in
+                                Button {
+                                    controller.selectQuality(opt)
+                                    scheduleAutoHide()
+                                } label: {
+                                    if controller.selectedQualityLabel == opt.label {
+                                        Label(opt.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(opt.label)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text(controller.selectedQualityLabel)
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .frame(height: 38)
+                                .kpGlass(in: Capsule())
                         }
                     }
 
@@ -327,16 +365,22 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
     @Published var playbackRate: Float = 1.0
     @Published var isPiPActive = false
     @Published var isPiPPossible = false
+    @Published var availableQualities: [StreamQualityOption] = []
+    @Published var selectedQualityLabel: String = "Авто"
+    @Published var canUseAutoQuality: Bool = true
 
     let isPiPSupported = AVPictureInPictureController.isPictureInPictureSupported()
 
     var onProgress: ((Double, Double) -> Void)?
     var onPlaybackFailed: (() -> Void)?
 
+    private var masterStreamURL: URL?
+    private var activeStreamHeaders: [String: String]?
     private var pipController: AVPictureInPictureController?
     private var timeObserver: Any?
     private var cancellables = Set<AnyCancellable>()
     private var itemCancellables = Set<AnyCancellable>()
+    private var qualityFetchTask: Task<Void, Never>?
     private var pendingStartSeconds: Double = 0
     private var didFail = false
 
@@ -369,6 +413,109 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
                 }
                 .store(in: &cancellables)
         }
+    }
+
+    func loadWithQualities(masterURL: URL, explicitQualities: [StreamQualityOption], headers: [String: String]?, startTime: Double) {
+        qualityFetchTask?.cancel()
+        masterStreamURL = masterURL
+        activeStreamHeaders = headers
+        let pref = PlayerSettings.shared.preferredVideoQuality
+
+        if explicitQualities.count > 1 {
+            canUseAutoQuality = false
+            availableQualities = explicitQualities
+            let chosen: StreamQualityOption
+            if pref != "auto", let targetH = Int(pref) {
+                chosen = explicitQualities.min(by: { abs($0.height - targetH) < abs($1.height - targetH) }) ?? explicitQualities[0]
+            } else {
+                chosen = explicitQualities[0]
+            }
+            selectedQualityLabel = chosen.label
+            load(url: chosen.url, headers: headers, startTime: startTime)
+            return
+        }
+
+        canUseAutoQuality = true
+        availableQualities = explicitQualities
+        selectedQualityLabel = "Авто"
+        load(url: masterURL, headers: headers, startTime: startTime)
+
+        // Разбираем HLS master.m3u8, чтобы достать реальные разрешения (1080p/720p/480p/360p)
+        qualityFetchTask = Task { [weak self] in
+            let parsed = await Self.fetchHLSVariants(from: masterURL, headers: headers)
+            guard !Task.isCancelled, !parsed.isEmpty else { return }
+            await MainActor.run {
+                guard let self, self.masterStreamURL == masterURL else { return }
+                self.availableQualities = parsed
+                let savedPref = PlayerSettings.shared.preferredVideoQuality
+                if savedPref != "auto", let targetH = Int(savedPref),
+                   let match = parsed.min(by: { abs($0.height - targetH) < abs($1.height - targetH) }) {
+                    self.selectQuality(match, savePreference: false)
+                }
+            }
+        }
+    }
+
+    func selectQuality(_ option: StreamQualityOption?, savePreference: Bool = true) {
+        let resume = currentTime > 1 ? currentTime : pendingStartSeconds
+        if let option {
+            selectedQualityLabel = option.label
+            if savePreference {
+                PlayerSettings.shared.preferredVideoQuality = String(option.height)
+            }
+            load(url: option.url, headers: activeStreamHeaders, startTime: resume)
+        } else {
+            selectedQualityLabel = "Авто"
+            if savePreference {
+                PlayerSettings.shared.preferredVideoQuality = "auto"
+            }
+            if let master = masterStreamURL {
+                load(url: master, headers: activeStreamHeaders, startTime: resume)
+            }
+        }
+    }
+
+    private static func fetchHLSVariants(from masterURL: URL, headers: [String: String]?) async -> [StreamQualityOption] {
+        var req = URLRequest(url: masterURL)
+        req.timeoutInterval = 10
+        headers?.forEach { k, v in req.setValue(v, forHTTPHeaderField: k) }
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let text = String(data: data, encoding: .utf8),
+              text.contains("#EXT-X-STREAM-INF") else { return [] }
+
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        var variants: [(height: Int, bandwidth: Int, url: URL)] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            if line.hasPrefix("#EXT-X-STREAM-INF") {
+                var height = 0
+                var bandwidth = 0
+                if let resRange = line.range(of: #"RESOLUTION=\d+x(\d+)"#, options: .regularExpression) {
+                    let parts = String(line[resRange]).components(separatedBy: "x")
+                    if parts.count == 2 { height = Int(parts[1]) ?? 0 }
+                }
+                if let bwRange = line.range(of: #"BANDWIDTH=(\d+)"#, options: .regularExpression) {
+                    let numStr = String(line[bwRange]).replacingOccurrences(of: "BANDWIDTH=", with: "")
+                    bandwidth = Int(numStr) ?? 0
+                }
+                var j = i + 1
+                while j < lines.count && (lines[j].isEmpty || lines[j].hasPrefix("#")) { j += 1 }
+                if j < lines.count, let rel = URL(string: lines[j], relativeTo: masterURL)?.absoluteURL, height > 0 {
+                    variants.append((height, bandwidth, rel))
+                }
+                i = j + 1
+            } else {
+                i += 1
+            }
+        }
+        var seen = Set<Int>()
+        return variants
+            .sorted { $0.height != $1.height ? $0.height > $1.height : $0.bandwidth > $1.bandwidth }
+            .compactMap { v in
+                guard seen.insert(v.height).inserted else { return nil }
+                return StreamQualityOption(label: "\(v.height)p", height: v.height, url: v.url)
+            }
     }
 
     func load(url: URL, headers: [String: String]?, startTime: Double) {
@@ -495,6 +642,8 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
     }
 
     func cleanup() {
+        qualityFetchTask?.cancel()
+        qualityFetchTask = nil
         player.pause()
         if let observer = timeObserver {
             player.removeTimeObserver(observer)

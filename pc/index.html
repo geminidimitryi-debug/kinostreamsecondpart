@@ -7,10 +7,48 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <!-- Анимация запуска (в стиле Кинопоиска) -->
+  <div id="splashScreen" class="splash-screen" aria-hidden="true">
+    <div class="splash-glow"></div>
+    <div class="splash-content">
+      <svg class="splash-logo" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="ksGrad1" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#ff3d00"/>
+            <stop offset="100%" stop-color="#ff7a00"/>
+          </linearGradient>
+          <linearGradient id="ksGrad2" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#ff5e00"/>
+            <stop offset="100%" stop-color="#ff9900"/>
+          </linearGradient>
+          <linearGradient id="ksGrad3" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#ff8500"/>
+            <stop offset="100%" stop-color="#ffb800"/>
+          </linearGradient>
+        </defs>
+        <!-- Левая часть с перфорацией киноплёнки -->
+        <g class="sp-part sp-1">
+          <path d="M36 42 C36 33 43 26 52 28 L66 36 L98 100 L66 164 L52 172 C43 174 36 167 36 158 Z" fill="url(#ksGrad1)"/>
+          <rect x="46" y="57" width="16" height="16" rx="2" fill="#0a0a0a"/>
+          <rect x="46" y="92" width="16" height="16" rx="2" fill="#0a0a0a"/>
+          <rect x="46" y="127" width="16" height="16" rx="2" fill="#0a0a0a"/>
+        </g>
+        <!-- Средний шеврон -->
+        <g class="sp-part sp-2">
+          <path d="M77 33 L103 48 L131 100 L103 152 L77 167 L109 100 Z" fill="url(#ksGrad2)"/>
+        </g>
+        <!-- Правый наконечник Play -->
+        <g class="sp-part sp-3">
+          <path d="M114 55 L168 89 C176 94 176 106 168 111 L114 145 L139 100 Z" fill="url(#ksGrad3)"/>
+        </g>
+      </svg>
+      <div class="splash-wordmark">Kino<span>Stream</span></div>
+    </div>
+  </div>
+
   <div id="app">
     <header id="topbar">
       <div class="brand" id="brandHome" title="На главную">
-        <span class="brand-logo">K</span>
         <span class="brand-name">Kino<span>Stream</span></span>
       </div>
       <nav id="mainNav">
@@ -25,6 +63,8 @@
     <main id="main">
       <!-- Главная -->
       <section id="view-home" class="view">
+        <div id="homeHero" class="home-hero"></div>
+        <div id="homeRecent" class="shelf hidden"></div>
         <div class="category-tabs" id="categoryTabs">
           <button class="cat-btn active" data-category="movies" type="button">Фильмы</button>
           <button class="cat-btn" data-category="series" type="button">Сериалы</button>
@@ -64,6 +104,62 @@
         <div id="settingsContainer" class="settings-container"></div>
       </section>
     </main>
+  </div>
+
+  <!-- Модальная панель входа/регистрации -->
+  <div id="authOverlay" class="overlay hidden">
+    <div id="authSheet" class="auth-sheet">
+      <button class="icon-btn detail-close" id="authCloseBtn" type="button" title="Закрыть (Esc)">✕</button>
+      <div class="auth-title">Аккаунт KinoStream</div>
+      <p class="auth-desc">История просмотров и прогресс автоматически синхронизируются между ПК, Android и iOS.</p>
+      <div id="accLoggedOut">
+        <div class="segmented" id="authModeTabs">
+          <button class="seg-btn active" data-mode="login" type="button">Вход</button>
+          <button class="seg-btn" data-mode="register" type="button">Регистрация</button>
+        </div>
+        <div class="field" id="accNameField" style="display:none">
+          <label for="accName">Имя (необязательно)</label>
+          <input id="accName" class="input" type="text" autocomplete="off" placeholder="Как к вам обращаться">
+        </div>
+        <div class="field">
+          <label for="accEmail">Email</label>
+          <input id="accEmail" class="input" type="email" autocomplete="email" spellcheck="false" placeholder="you@yandex.ru">
+        </div>
+        <div class="field">
+          <label for="accPassword">Пароль (не менее 6 символов)</label>
+          <input id="accPassword" class="input" type="password" autocomplete="current-password" placeholder="••••••">
+        </div>
+        <div class="account-actions">
+          <button id="accSubmitBtn" class="btn primary full" type="button">Войти</button>
+        </div>
+        <div id="accCodeBox" class="code-box hidden">
+          <div class="code-hint">Код подтверждения отправлен на <span id="accCodeSentTo"></span></div>
+          <div id="accDebugCode" class="debug-code hidden"></div>
+          <div class="field">
+            <label for="accCode">Код из письма (6 цифр)</label>
+            <input id="accCode" class="input" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="8">
+          </div>
+          <div class="account-actions">
+            <button id="accVerifyBtn" class="btn primary" type="button">Подтвердить код</button>
+            <button id="accResendBtn" class="btn" type="button">Отправить ещё раз</button>
+          </div>
+        </div>
+      </div>
+      <div id="accLoggedIn" class="hidden">
+        <div class="account-user">
+          <div class="avatar" id="accAvatar">U</div>
+          <div>
+            <div class="u-email" id="accUserEmail"></div>
+            <div class="u-name" id="accUserName"></div>
+          </div>
+        </div>
+        <div class="account-actions">
+          <button id="accSyncBtn" class="btn primary" type="button">Синхронизировать сейчас</button>
+          <button id="accLogoutBtn" class="btn" type="button">Выйти из аккаунта</button>
+        </div>
+      </div>
+      <div id="accMessage" class="account-message hidden"></div>
+    </div>
   </div>
 
   <!-- Карточка тайтла -->
@@ -120,6 +216,10 @@
         <div class="controls-spacer"></div>
         <button id="skipIntroBtn" class="pill-btn hidden" type="button">Пропустить интро</button>
         <button id="nextEpBtn" class="pill-btn hidden" type="button">Следующая серия</button>
+        <div class="quality-wrap" id="qualityWrap">
+          <button id="qualityBtn" class="pill-btn" type="button" title="Качество видео">Авто</button>
+          <div id="qualityMenu" class="quality-menu hidden"></div>
+        </div>
         <button id="fullscreenBtn" class="icon-btn" type="button" title="Во весь экран (F)">⛶</button>
       </div>
     </div>

@@ -249,6 +249,7 @@ struct UniversalPlayerView: View {
                     currentVoiceoverName: currentVoiceoverName,
                     hasNextEpisode: nextEpisodeTarget != nil,
                     headers: directStreamHeaders,
+                    qualityOptions: activeVideo?.qualityOptions ?? [],
                     onPlaybackFailed: {
                         if directURL == interceptedStreamURL {
                             failedInterceptedURLs.insert(directURL.absoluteString)

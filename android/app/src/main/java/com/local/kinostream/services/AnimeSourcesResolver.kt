@@ -255,12 +255,11 @@ object AnimeSourcesResolver {
                 }
             }
             val ep = targetEp ?: return@runCatching null
-            val rawStream = ep.optNullableString("hls_1080")
-                ?: ep.optNullableString("hls_720")
-                ?: ep.optNullableString("hls_480")
-                ?: return@runCatching null
-
-            if (!rawStream.startsWith("http")) return@runCatching null
+            val qMap = linkedMapOf<String, String>()
+            ep.optNullableString("hls_1080")?.takeIf { it.startsWith("http") }?.let { qMap["1080p"] = it }
+            ep.optNullableString("hls_720")?.takeIf { it.startsWith("http") }?.let { qMap["720p"] = it }
+            ep.optNullableString("hls_480")?.takeIf { it.startsWith("http") }?.let { qMap["480p"] = it }
+            val rawStream = qMap.values.firstOrNull() ?: return@runCatching null
 
             val releaseTitle = detail.optJSONObject("name")?.optNullableString("main") ?: query
             val epNameRaw = ep.optCleanString("name")
@@ -275,6 +274,7 @@ object AnimeSourcesResolver {
                 embedURL = rawStream,
                 directStreamURL = rawStream,
                 streamHeaders = mapOf("User-Agent" to HttpClientProvider.MOBILE_USER_AGENT),
+                qualityOptions = qMap,
                 score = 350
             )
         }.getOrNull()
@@ -403,7 +403,8 @@ object AnimeSourcesResolver {
 
         val out = mutableListOf<ResolvedVideo>()
         for ((idx, cand) in matches.sortedByDescending { it.priority }.take(4).withIndex()) {
-            val m3u8 = extractKodikHLS(client, cand.iframe) ?: continue
+            val qMap = extractKodikQualities(client, cand.iframe)
+            val m3u8 = qMap.values.firstOrNull() ?: continue
             out.add(
                 ResolvedVideo(
                     id = "yani_${animeId}_${episode}_$idx",
@@ -413,6 +414,7 @@ object AnimeSourcesResolver {
                     embedURL = cand.iframe,
                     directStreamURL = m3u8,
                     streamHeaders = mapOf("User-Agent" to HttpClientProvider.MOBILE_USER_AGENT),
+                    qualityOptions = qMap,
                     score = 340 - idx
                 )
             )
@@ -421,7 +423,8 @@ object AnimeSourcesResolver {
         out
     }
 
-    private fun extractKodikHLS(client: okhttp3.OkHttpClient, iframeUrl: String): String? {
+    private fun extractKodikQualities(client: okhttp3.OkHttpClient, iframeUrl: String): LinkedHashMap<String, String> {
+        val result = linkedMapOf<String, String>()
         val html = runCatching {
             val req = Request.Builder()
                 .url(iframeUrl)
@@ -432,20 +435,20 @@ object AnimeSourcesResolver {
                 if (!resp.isSuccessful) return@use null
                 resp.body?.string()
             }
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: return result
 
         fun grabVar(name: String): String? =
             Regex("var\\s+$name\\s*=\\s*\"([^\"]+)\"").find(html)?.groupValues?.get(1)
 
-        val d = grabVar("domain") ?: return null
-        val dSign = grabVar("d_sign") ?: return null
-        val pd = grabVar("pd") ?: return null
-        val pdSign = grabVar("pd_sign") ?: return null
-        val ref = grabVar("ref") ?: return null
-        val refSign = grabVar("ref_sign") ?: return null
-        val vType = Regex("""vInfo\.type\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1) ?: return null
-        val vHash = Regex("""vInfo\.hash\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1) ?: return null
-        val vId = Regex("""vInfo\.id\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1) ?: return null
+        val d = grabVar("domain") ?: return result
+        val dSign = grabVar("d_sign") ?: return result
+        val pd = grabVar("pd") ?: return result
+        val pdSign = grabVar("pd_sign") ?: return result
+        val ref = grabVar("ref") ?: return result
+        val refSign = grabVar("ref_sign") ?: return result
+        val vType = Regex("""vInfo\.type\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1) ?: return result
+        val vHash = Regex("""vInfo\.hash\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1) ?: return result
+        val vId = Regex("""vInfo\.id\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1) ?: return result
 
         val host = runCatching { Uri.parse(iframeUrl).host }.getOrNull() ?: "kodikplayer.com"
         val form = okhttp3.FormBody.Builder()
@@ -475,28 +478,34 @@ object AnimeSourcesResolver {
                 if (!resp.isSuccessful) return@use null
                 JSONObject(resp.body?.string().orEmpty())
             }
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: return result
 
-        val links = ftorJson.optJSONObject("links") ?: return null
-        val bestQuality = links.keys().asSequence().sortedByDescending { it.toIntOrNull() ?: 0 }.firstOrNull() ?: return null
-        val arr = links.optJSONArray(bestQuality) ?: return null
-        val src = arr.optJSONObject(0)?.optCleanString("src").orEmpty()
-        if (src.isEmpty()) return null
+        val links = ftorJson.optJSONObject("links") ?: return result
+        val seenUrls = mutableSetOf<String>()
+        for (qKey in links.keys().asSequence().sortedByDescending { it.toIntOrNull() ?: 0 }) {
+            val arr = links.optJSONArray(qKey) ?: continue
+            val src = arr.optJSONObject(0)?.optCleanString("src").orEmpty()
+            if (src.isEmpty()) continue
 
-        val rotated = buildString {
-            for (ch in src) {
-                when (ch) {
-                    in 'A'..'Z' -> append('A' + ((ch - 'A' + 18) % 26))
-                    in 'a'..'z' -> append('a' + ((ch - 'a' + 18) % 26))
-                    else -> append(ch)
+            val rotated = buildString {
+                for (ch in src) {
+                    when (ch) {
+                        in 'A'..'Z' -> append('A' + ((ch - 'A' + 18) % 26))
+                        in 'a'..'z' -> append('a' + ((ch - 'a' + 18) % 26))
+                        else -> append(ch)
+                    }
                 }
             }
+            val decoded = runCatching {
+                val padded = rotated + "=".repeat((4 - rotated.length % 4) % 4)
+                String(android.util.Base64.decode(padded, android.util.Base64.DEFAULT), Charsets.UTF_8)
+            }.getOrNull()?.trim().orEmpty()
+            if (decoded.isEmpty()) continue
+            val fullUrl = if (decoded.startsWith("//")) "https:$decoded" else if (decoded.startsWith("http")) decoded else continue
+            if (seenUrls.add(fullUrl)) {
+                result["${qKey}p"] = fullUrl
+            }
         }
-        val decoded = runCatching {
-            val padded = rotated + "=".repeat((4 - rotated.length % 4) % 4)
-            String(android.util.Base64.decode(padded, android.util.Base64.DEFAULT), Charsets.UTF_8)
-        }.getOrNull()?.trim().orEmpty()
-        if (decoded.isEmpty()) return null
-        return if (decoded.startsWith("//")) "https:$decoded" else if (decoded.startsWith("http")) decoded else null
+        return result
     }
 }

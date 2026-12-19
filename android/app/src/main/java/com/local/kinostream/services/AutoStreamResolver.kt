@@ -27,6 +27,7 @@ data class ResolvedVideo(
     val embedURL: String,
     val directStreamURL: String?,
     val streamHeaders: Map<String, String>? = null,
+    val qualityOptions: Map<String, String> = emptyMap(),
     val score: Int
 ) {
     val formattedDuration: String

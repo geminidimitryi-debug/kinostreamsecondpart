@@ -230,8 +230,12 @@
       if (!(num > 0)) return;
       const name = cleanStr(ep.name) || ('Серия ' + num);
       const durationSec = Number(ep.duration) > 0 ? Number(ep.duration) : 1440;
-      const hls = cleanStr(ep.hls_1080) || cleanStr(ep.hls_720) || cleanStr(ep.hls_480);
-      out.push({ number: num, name: name, durationSec: durationSec, hls: hls, sortOrder: sort !== null && !isNaN(sort) ? sort : idx });
+      const qualities = [];
+      if (cleanStr(ep.hls_1080)) qualities.push({ label: '1080p', height: 1080, url: cleanStr(ep.hls_1080) });
+      if (cleanStr(ep.hls_720)) qualities.push({ label: '720p', height: 720, url: cleanStr(ep.hls_720) });
+      if (cleanStr(ep.hls_480)) qualities.push({ label: '480p', height: 480, url: cleanStr(ep.hls_480) });
+      const hls = qualities.length ? qualities[0].url : '';
+      out.push({ number: num, name: name, durationSec: durationSec, hls: hls, qualities: qualities, sortOrder: sort !== null && !isNaN(sort) ? sort : idx });
     });
     out.sort(function (a, b) {
       if (a.number !== b.number) return a.number - b.number;
@@ -529,7 +533,7 @@
               hasRealTitles: eps.some(function (e) { return e.name && !/^Серия \d+$/.test(e.name); }),
               seasons: [{
                 season: 1,
-                episodes: eps.map(function (e) { return { season: 1, episode: e.number, title: e.name, hls: e.hls }; })
+                episodes: eps.map(function (e) { return { season: 1, episode: e.number, title: e.name, hls: e.hls, qualities: e.qualities || [] }; })
               }]
             };
           }
@@ -722,15 +726,22 @@
     if (!ftor.ok || !ftor.data || !ftor.data.links) return null;
     const links = ftor.data.links;
     const qs = Object.keys(links).sort(function (a, b) { return (Number(b) || 0) - (Number(a) || 0); });
+    const qualities = [];
+    const seenUrls = new Set();
     for (let i = 0; i < qs.length; i++) {
-      const arr = links[qs[i]];
+      const qKey = qs[i];
+      const arr = links[qKey];
       if (!Array.isArray(arr) || !arr[0] || !arr[0].src) continue;
       try {
         const decoded = rot18Base64Decode(arr[0].src).trim();
-        if (decoded) return decoded.indexOf('//') === 0 ? 'https:' + decoded : decoded;
+        if (!decoded) continue;
+        const fullUrl = decoded.indexOf('//') === 0 ? 'https:' + decoded : decoded;
+        if (seenUrls.has(fullUrl)) continue;
+        seenUrls.add(fullUrl);
+        qualities.push({ label: qKey + 'p', height: Number(qKey) || 0, url: fullUrl });
       } catch (_e) {}
     }
-    return null;
+    return qualities.length ? { url: qualities[0].url, qualities: qualities } : null;
   }
 
   async function fetchYummyEpisodePlan(item) {
@@ -830,8 +841,8 @@
     cands.sort(function (a, b) { return b.prio - a.prio; });
     for (let i = 0; i < Math.min(3, cands.length); i++) {
       try {
-        const hls = await resolveKodikFtor(cands[i].ifr);
-        if (hls) return { url: hls, sourceName: 'Kodik • ' + cands[i].dub, isHls: true };
+        const res = await resolveKodikFtor(cands[i].ifr);
+        if (res && res.url) return { url: res.url, qualities: res.qualities || [], sourceName: 'Kodik • ' + cands[i].dub, isHls: true };
       } catch (_e) {}
     }
     return null;
@@ -882,7 +893,7 @@
       // 1. Поток уже есть в плане серий
       const planEp = plan && plan.kind === 'anilibria' ? findEpisode(plan, 1, episode) || findEpisode(plan, season, episode) : null;
       if (planEp && planEp.hls) {
-        return { url: planEp.hls, sourceName: 'AniLibria (HLS)', isHls: true };
+        return { url: planEp.hls, qualities: planEp.qualities || [], sourceName: 'AniLibria (HLS)', isHls: true };
       }
       // 2. Обновляем список серий AniLibria
       let rid = plan && plan.releaseId ? plan.releaseId : null;
@@ -897,10 +908,10 @@
             if (plan && plan.releaseId) {
               plan.seasons = [{
                 season: 1,
-                episodes: eps.map(function (e) { return { season: 1, episode: e.number, title: e.name, hls: e.hls }; })
+                episodes: eps.map(function (e) { return { season: 1, episode: e.number, title: e.name, hls: e.hls, qualities: e.qualities || [] }; })
               }];
             }
-            return { url: fresh.hls, sourceName: 'AniLibria (HLS)', isHls: true };
+            return { url: fresh.hls, qualities: fresh.qualities || [], sourceName: 'AniLibria (HLS)', isHls: true };
           }
         } catch (_e) {}
       }

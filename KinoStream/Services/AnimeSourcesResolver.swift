@@ -227,9 +227,17 @@ enum AnimeSourcesResolver {
             })
 
             guard let ep = targetEp else { return nil }
-            let rawStream = ep.hls_1080 ?? ep.hls_720 ?? ep.hls_480
-            guard let streamStr = rawStream, !streamStr.isEmpty,
-                  let streamURL = URL(string: streamStr) else {
+            var qOpts: [StreamQualityOption] = []
+            if let s = ep.hls_1080, !s.isEmpty, let u = URL(string: s) {
+                qOpts.append(StreamQualityOption(label: "1080p", height: 1080, url: u))
+            }
+            if let s = ep.hls_720, !s.isEmpty, let u = URL(string: s) {
+                qOpts.append(StreamQualityOption(label: "720p", height: 720, url: u))
+            }
+            if let s = ep.hls_480, !s.isEmpty, let u = URL(string: s) {
+                qOpts.append(StreamQualityOption(label: "480p", height: 480, url: u))
+            }
+            guard let streamURL = qOpts.first?.url else {
                 return nil
             }
 
@@ -243,6 +251,7 @@ enum AnimeSourcesResolver {
                 durationSeconds: ep.duration ?? 1440,
                 embedURL: streamURL,
                 directStreamURL: streamURL,
+                qualityOptions: qOpts,
                 score: 350
             )
         } catch {
@@ -427,8 +436,9 @@ enum AnimeSourcesResolver {
 
         var out: [ResolvedVideo] = []
         for (idx, cand) in matches.sorted(by: { $0.prio > $1.prio }).prefix(4).enumerated() {
-            guard let iframeURL = URL(string: cand.iframe),
-                  let streamURL = await extractKodikHLS(iframeURL: iframeURL) else { continue }
+            guard let iframeURL = URL(string: cand.iframe) else { continue }
+            let qOpts = await extractKodikQualities(iframeURL: iframeURL)
+            guard let streamURL = qOpts.first?.url else { continue }
             out.append(ResolvedVideo(
                 id: "yani_\(animeId)_\(episode)_\(idx)",
                 sourceName: "Kodik • \(cand.dub)",
@@ -437,6 +447,7 @@ enum AnimeSourcesResolver {
                 embedURL: iframeURL,
                 directStreamURL: streamURL,
                 streamHeaders: ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"],
+                qualityOptions: qOpts,
                 score: 340 - idx
             ))
             if out.count >= 2 { break }
@@ -444,7 +455,7 @@ enum AnimeSourcesResolver {
         return out
     }
 
-    private static func extractKodikHLS(iframeURL: URL) async -> URL? {
+    private static func extractKodikQualities(iframeURL: URL) async -> [StreamQualityOption] {
         let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         var req = URLRequest(url: iframeURL)
         req.timeoutInterval = 12
@@ -452,7 +463,7 @@ enum AnimeSourcesResolver {
         req.setValue("https://yummyani.me/", forHTTPHeaderField: "Referer")
 
         guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let html = String(data: data, encoding: .utf8) else { return nil }
+              let html = String(data: data, encoding: .utf8) else { return [] }
 
         func grab(_ pattern: String) -> String? {
             guard let regex = try? NSRegularExpression(pattern: pattern),
@@ -469,10 +480,10 @@ enum AnimeSourcesResolver {
               let refSign = grab(#"var\s+ref_sign\s*=\s*"([^"]+)""#),
               let vType = grab(#"vInfo\.type\s*=\s*'([^']+)'"#),
               let vHash = grab(#"vInfo\.hash\s*=\s*'([^']+)'"#),
-              let vId = grab(#"vInfo\.id\s*=\s*'([^']+)'"#) else { return nil }
+              let vId = grab(#"vInfo\.id\s*=\s*'([^']+)'"#) else { return [] }
 
         let host = iframeURL.host ?? "kodikplayer.com"
-        guard let ftorURL = URL(string: "https://\(host)/ftor") else { return nil }
+        guard let ftorURL = URL(string: "https://\(host)/ftor") else { return [] }
 
         var formItems = URLComponents()
         formItems.queryItems = [
@@ -501,30 +512,32 @@ enum AnimeSourcesResolver {
 
         guard let (fData, _) = try? await URLSession.shared.data(for: postReq),
               let root = try? JSONSerialization.jsonObject(with: fData) as? [String: Any],
-              let links = root["links"] as? [String: [[String: Any]]] else { return nil }
+              let links = root["links"] as? [String: [[String: Any]]] else { return [] }
 
-        let bestKey = links.keys.sorted { (Int($0) ?? 0) > (Int($1) ?? 0) }.first
-        guard let key = bestKey,
-              let src = links[key]?.first?["src"] as? String, !src.isEmpty else { return nil }
-
-        var rotated = ""
-        for scalar in src.unicodeScalars {
-            let v = scalar.value
-            if v >= 65 && v <= 90 {
-                rotated.unicodeScalars.append(UnicodeScalar(65 + ((v - 65 + 18) % 26))!)
-            } else if v >= 97 && v <= 122 {
-                rotated.unicodeScalars.append(UnicodeScalar(97 + ((v - 97 + 18) % 26))!)
-            } else {
-                rotated.unicodeScalars.append(scalar)
+        var result: [StreamQualityOption] = []
+        var seenURLs = Set<String>()
+        for key in links.keys.sorted(by: { (Int($0) ?? 0) > (Int($1) ?? 0) }) {
+            guard let src = links[key]?.first?["src"] as? String, !src.isEmpty else { continue }
+            var rotated = ""
+            for scalar in src.unicodeScalars {
+                let v = scalar.value
+                if v >= 65 && v <= 90 {
+                    rotated.unicodeScalars.append(UnicodeScalar(65 + ((v - 65 + 18) % 26))!)
+                } else if v >= 97 && v <= 122 {
+                    rotated.unicodeScalars.append(UnicodeScalar(97 + ((v - 97 + 18) % 26))!)
+                } else {
+                    rotated.unicodeScalars.append(scalar)
+                }
             }
+            let rem = rotated.count % 4
+            let padded = rem == 0 ? rotated : rotated + String(repeating: "=", count: 4 - rem)
+            guard let b64Data = Data(base64Encoded: padded),
+                  let decoded = String(data: b64Data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !decoded.isEmpty else { continue }
+            let urlStr = decoded.hasPrefix("//") ? "https:\(decoded)" : decoded
+            guard let u = URL(string: urlStr), seenURLs.insert(u.absoluteString).inserted else { continue }
+            result.append(StreamQualityOption(label: "\(key)p", height: Int(key) ?? 0, url: u))
         }
-        let rem = rotated.count % 4
-        let padded = rem == 0 ? rotated : rotated + String(repeating: "=", count: 4 - rem)
-        guard let b64Data = Data(base64Encoded: padded),
-              let decoded = String(data: b64Data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !decoded.isEmpty else { return nil }
-
-        let urlStr = decoded.hasPrefix("//") ? "https:\(decoded)" : decoded
-        return URL(string: urlStr)
+        return result
     }
 }

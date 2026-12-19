@@ -55,7 +55,8 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
-    bottomPadding: Dp = 96.dp
+    bottomPadding: Dp = 96.dp,
+    onOpenAccount: () -> Unit = {}
 ) {
     val isTv = rememberIsWideScreen()
     val scope = rememberCoroutineScope()
@@ -81,9 +82,54 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = hPad, end = hPad, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // 0. Аккаунт и синхронизация (Android / iOS / ПК)
+            // 0. Компактная строка статуса аккаунта (вход/регистрация открываются в правом верхнем углу)
             item(key = "account") {
-                AccountSettingsSection()
+                val accState by AccountSync.state.collectAsState()
+                SettingsSection(
+                    header = "АККАУНТ И СИНХРОНИЗАЦИЯ",
+                    footer = "Вход, регистрация и выход открываются по кнопке аккаунта в правом верхнем углу."
+                ) {
+                    val userText = if (accState.isLoggedIn) {
+                        accState.user?.email?.takeIf { it.isNotEmpty() } ?: "Вы вошли в аккаунт"
+                    } else {
+                        "Не выполнен вход"
+                    }
+                    Text(userText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    SettingsActionRow(title = if (accState.isLoggedIn) "Управление аккаунтом" else "Войти или зарегистрироваться") {
+                        onOpenAccount()
+                    }
+                }
+            }
+
+            // 0.5. Предпочитаемое качество видео
+            item(key = "quality") {
+                SettingsSection(
+                    header = "КАЧЕСТВО ВИДЕО",
+                    footer = "Применяется по умолчанию при запуске фильмов, сериалов и аниме. Также качество можно переключать прямо в плеере."
+                ) {
+                    val qualities = listOf("auto" to "Авто", "1080" to "1080p", "720" to "720p", "480" to "480p", "360" to "360p")
+                    qualities.forEach { (code, title) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusableItem(RoundedCornerShape(8.dp), scaleOnFocus = 1.01f) {
+                                    PlayerSettings.updatePreferredVideoQuality(code)
+                                }
+                                .padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = PlayerSettings.preferredVideoQuality == code,
+                                onClick = { PlayerSettings.updatePreferredVideoQuality(code) },
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = KPTheme.accentOrange,
+                                    unselectedColor = KPTheme.textSecondary
+                                )
+                            )
+                            Text(title, color = Color.White, fontSize = 14.sp)
+                        }
+                    }
+                }
             }
 
             // 1. Источники видео

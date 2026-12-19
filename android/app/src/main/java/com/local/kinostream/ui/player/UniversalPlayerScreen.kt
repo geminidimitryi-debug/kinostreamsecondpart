@@ -503,13 +503,17 @@ fun UniversalPlayerScreen(
                     url = directUrl,
                     title = request.media.title,
                     subtitle = subtitle,
+                    sourceName = activeVideo?.sourceName ?: activeSourcePreference.title,
                     episodeKey = "${currentSeason}_$currentEpisode",
                     startTimeSeconds = currentSeconds,
                     seekCommand = seekCommand,
                     availableVoiceovers = currentEpisodeVoiceovers,
                     currentVoiceoverName = currentVoiceoverName,
                     hasNextEpisode = nextEpisodeTarget != null,
+                    hasSkipIntro = shouldShowSkipIntroButton,
                     headers = directStreamHeaders,
+                    qualityOptions = activeVideo?.qualityOptions ?: emptyMap(),
+                    onSkipIntro = { skipIntroNow(banner = true) },
                     onPlaybackFailed = {
                         when {
                             directUrl == interceptedStreamURL -> {
@@ -644,14 +648,14 @@ fun UniversalPlayerScreen(
             )
         }
 
-        // Кнопка модерации (флаг) всегда доступна в верхнем правом углу при нативном плеере
+        // Кнопка модерации (флаг) — ниже верхней панели плеера, чтобы не перекрывать бейдж источника и PiP
         if (resolvedDirectURL != null) {
             var flagFocused by remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(top = 60.dp, end = 16.dp)
+                    .padding(top = 68.dp, end = 20.dp)
                     .size(34.dp)
                     .kpGlass(CircleShape)
                     .then(if (flagFocused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)

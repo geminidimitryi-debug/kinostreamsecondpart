@@ -9,7 +9,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "package": "electron-packager . KinoStream --platform=win32 --arch=x64 --out=dist --overwrite --asar --app-copyright=KinoStream --app-version=2.0.0"
+    "package": "electron-packager . KinoStream --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=assets/icon.ico --app-copyright=KinoStream --app-version=2.0.0"
   },
   "devDependencies": {
     "@electron/packager": "^18.3.6",

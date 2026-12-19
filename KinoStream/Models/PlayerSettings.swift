@@ -19,6 +19,7 @@ final class PlayerSettings {
         static let shamelessSiteTemplate = "kp_shamelessSiteTemplate"
         static let dexterSiteTemplate = "kp_dexterSiteTemplate"
         static let defaultSourceRaw = "kp_defaultSourceRaw"
+        static let preferredVideoQuality = "kp_preferredVideoQuality"
         static let githubRepo = "kp_githubRepo"
         static let githubToken = "kp_githubToken"
     }
@@ -61,6 +62,9 @@ final class PlayerSettings {
     }
     var defaultSourceRaw: String {
         didSet { UserDefaults.standard.set(defaultSourceRaw, forKey: Keys.defaultSourceRaw) }
+    }
+    var preferredVideoQuality: String {
+        didSet { UserDefaults.standard.set(preferredVideoQuality, forKey: Keys.preferredVideoQuality) }
     }
     var githubRepo: String {
         didSet { UserDefaults.standard.set(githubRepo, forKey: Keys.githubRepo) }
@@ -118,6 +122,7 @@ final class PlayerSettings {
             ? SourcesConfig.defaultDexterSiteTemplate
             : savedDexter
         self.defaultSourceRaw = defaults.string(forKey: Keys.defaultSourceRaw) ?? "auto"
+        self.preferredVideoQuality = defaults.string(forKey: Keys.preferredVideoQuality) ?? "auto"
         self.githubRepo = defaults.string(forKey: Keys.githubRepo) ?? ""
         self.githubToken = defaults.string(forKey: Keys.githubToken) ?? ""
     }

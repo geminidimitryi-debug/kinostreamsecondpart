@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -63,6 +64,8 @@ fun MainScreen() {
     var selectedTab by remember { mutableStateOf(MainTab.HOME) }
     var selectedDetailMedia by remember { mutableStateOf<MediaSearchResult?>(null) }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
+    var showAccountDialog by remember { mutableStateOf(false) }
+    var showSplash by remember { mutableStateOf(true) }
 
     // Синхронизация истории при запуске приложения (если пользователь вошёл в аккаунт).
     LaunchedEffect(Unit) {
@@ -90,7 +93,8 @@ fun MainScreen() {
                         selectedTab = selectedTab,
                         bottomPadding = 32.dp,
                         onOpenDetail = { selectedDetailMedia = it },
-                        onStartPlayback = { activePlayback = it }
+                        onStartPlayback = { activePlayback = it },
+                        onOpenAccount = { showAccountDialog = true }
                     )
                 }
             }
@@ -100,7 +104,8 @@ fun MainScreen() {
                 selectedTab = selectedTab,
                 bottomPadding = 100.dp,
                 onOpenDetail = { selectedDetailMedia = it },
-                onStartPlayback = { activePlayback = it }
+                onStartPlayback = { activePlayback = it },
+                onOpenAccount = { showAccountDialog = true }
             )
 
             if (selectedDetailMedia == null && activePlayback == null) {
@@ -113,6 +118,21 @@ fun MainScreen() {
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 )
             }
+        }
+
+        // Кнопка аккаунта в правом верхнем углу (открывает панель входа/регистрации)
+        if (selectedDetailMedia == null && activePlayback == null) {
+            AccountHeaderButton(
+                onClick = { showAccountDialog = true },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 12.dp, end = if (isWide) 24.dp else 16.dp)
+            )
+        }
+
+        if (showAccountDialog) {
+            AccountAuthDialog(onDismiss = { showAccountDialog = false })
         }
 
         // Карточка фильма/сериала
@@ -131,6 +151,11 @@ fun MainScreen() {
                 onDismiss = { activePlayback = null }
             )
         }
+
+        // Анимация запуска в стиле Кинопоиска
+        if (showSplash) {
+            KinopoiskSplashOverlay(onFinished = { showSplash = false })
+        }
     }
 }
 
@@ -139,7 +164,8 @@ private fun TabContent(
     selectedTab: MainTab,
     bottomPadding: androidx.compose.ui.unit.Dp,
     onOpenDetail: (MediaSearchResult) -> Unit,
-    onStartPlayback: (PlaybackRequest) -> Unit
+    onStartPlayback: (PlaybackRequest) -> Unit,
+    onOpenAccount: () -> Unit
 ) {
     when (selectedTab) {
         MainTab.HOME -> HomeScreen(
@@ -157,7 +183,8 @@ private fun TabContent(
             bottomPadding = bottomPadding
         )
         MainTab.SETTINGS -> SettingsScreen(
-            bottomPadding = bottomPadding
+            bottomPadding = bottomPadding,
+            onOpenAccount = onOpenAccount
         )
     }
 }
@@ -172,9 +199,7 @@ private fun PhoneGlassBottomBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(Color(0xEB141417), shape)
-            .border(1.dp, KPTheme.glassBorder, shape)
+            .kpGlass(shape)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically

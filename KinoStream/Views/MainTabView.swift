@@ -3,6 +3,8 @@ import SwiftUI
 struct MainTabView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showAccountSheet = false
+    @State private var showSplash = true
 
     init() {
         // На iOS 26/27 не переопределяем фон таб-бара: система сама рисует
@@ -17,28 +19,48 @@ struct MainTabView: View {
     }
 
     var body: some View {
-        TabView {
-            HomeView()
-                .tabItem {
-                    Label("Главное", systemImage: "house.fill")
-                }
+        ZStack(alignment: .topTrailing) {
+            TabView {
+                HomeView()
+                    .tabItem {
+                        Label("Главное", systemImage: "house.fill")
+                    }
 
-            SearchView()
-                .tabItem {
-                    Label("Поиск", systemImage: "magnifyingglass")
-                }
+                SearchView()
+                    .tabItem {
+                        Label("Поиск", systemImage: "magnifyingglass")
+                    }
 
-            MyLibraryView()
-                .tabItem {
-                    Label("Моё", systemImage: "bookmark.fill")
-                }
+                MyLibraryView()
+                    .tabItem {
+                        Label("Моё", systemImage: "bookmark.fill")
+                    }
 
-            SettingsView()
-                .tabItem {
-                    Label("Настройки", systemImage: "gearshape.fill")
+                SettingsView(onOpenAccount: { showAccountSheet = true })
+                    .tabItem {
+                        Label("Настройки", systemImage: "gearshape.fill")
+                    }
+            }
+            .tint(KPTheme.accentOrange)
+
+            // Кнопка аккаунта в правом верхнем углу (открывает панель входа и регистрации)
+            AccountHeaderButton {
+                showAccountSheet = true
+            }
+            .padding(.top, 8)
+            .padding(.trailing, 16)
+
+            if showSplash {
+                KinopoiskSplashView {
+                    showSplash = false
                 }
+                .zIndex(100)
+                .transition(.opacity)
+            }
         }
-        .tint(KPTheme.accentOrange)
+        .sheet(isPresented: $showAccountSheet) {
+            AccountAuthSheet()
+        }
         .task {
             // Подтягиваем историю с сервера при запуске (если пользователь вошёл в аккаунт).
             await AccountSync.shared.autoSync(modelContext: modelContext)

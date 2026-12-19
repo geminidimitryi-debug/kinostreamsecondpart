@@ -267,3 +267,65 @@ struct AccountSettingsSection: View {
         }
     }
 }
+
+/// Кнопка аккаунта в правом верхнем углу экрана (iOS).
+struct AccountHeaderButton: View {
+    @ObservedObject private var account = AccountSync.shared
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                if account.isLoggedIn {
+                    let label = account.user?.email ?? account.user?.name ?? "A"
+                    Text(String(label.prefix(1)).uppercased())
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                        .background(KPTheme.orangeGradient, in: Circle())
+                    Circle()
+                        .fill(account.serverURL.isEmpty ? KPTheme.ratingGray : KPTheme.ratingGreen)
+                        .frame(width: 7, height: 7)
+                } else {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text("Войти")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .padding(.leading, account.isLoggedIn ? 6 : 12)
+            .padding(.trailing, 12)
+            .padding(.vertical, 6)
+            .kpGlass(in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Модальная панель входа, регистрации и управления аккаунтом (открывается сверху справа).
+struct AccountAuthSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                AccountSettingsSection()
+                    .listRowBackground(KPTheme.surface)
+            }
+            .scrollContentBackground(.hidden)
+            .background(KPTheme.background)
+            .navigationTitle("Аккаунт")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Закрыть") { dismiss() }
+                        .foregroundStyle(KPTheme.accentOrangeLight)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .preferredColorScheme(.dark)
+    }
+}

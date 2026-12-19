@@ -60,8 +60,16 @@ object KPTheme {
         )
     )
 
-    val glassFill = Color(0xB3222226)
-    val glassBorder = Color.White.copy(alpha = 0.22f)
+    val glassFill = Color(0x8A1C1C22)
+    val glassFillStrong = Color(0xBA141418)
+    val glassBorder = Color.White.copy(alpha = 0.20f)
+    val glassHighlight = Color.White.copy(alpha = 0.30f)
+    val glassGradient = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.14f),
+            Color.White.copy(alpha = 0.04f)
+        )
+    )
 }
 
 private val KinoDarkColorScheme = darkColorScheme(
@@ -195,7 +203,16 @@ fun Modifier.kpGlass(shape: Shape): Modifier =
     this
         .clip(shape)
         .background(KPTheme.glassFill, shape)
-        .border(BorderStroke(1.dp, KPTheme.glassBorder), shape)
+        .background(KPTheme.glassGradient, shape)
+        .border(
+            BorderStroke(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(KPTheme.glassHighlight, KPTheme.glassBorder, Color.White.copy(alpha = 0.08f))
+                )
+            ),
+            shape
+        )
 
 /**
  * Универсальный фокус-эффект для Android TV (D-Pad) и клавиатуры:

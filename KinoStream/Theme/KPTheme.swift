@@ -72,6 +72,8 @@ struct KPPosterImage: View {
                 if let uiImage = displayImage {
                     Image(uiImage: uiImage)
                         .resizable()
+                        .interpolation(.high)
+                        .antialiased(true)
                         .scaledToFill()
                 } else {
                     ZStack {

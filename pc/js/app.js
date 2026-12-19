@@ -154,8 +154,112 @@
   //  Главная
   // ---------------------------------------------------------------------------
 
+  function getUniqueHistory() {
+    const seen = new Set();
+    return S.getHistory().filter(function (h) {
+      const k = h.normalizedMediaKey || h.contentKey;
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
+
+  function renderHomeHero(uniqueHist, shelves) {
+    const el = $('homeHero');
+    if (!el) return;
+    const latest = uniqueHist[0];
+    if (latest) {
+      const bg = latest.backdropURLString || latest.posterURLString || '';
+      const pct = progressPercentOf(latest);
+      const dur = Number(latest.totalDurationSeconds) || 0;
+      const pos = Number(latest.lastPositionSeconds) || 0;
+      const subParts = [];
+      if (latest.isSeries) subParts.push('Сезон ' + (Number(latest.season) || 1) + ', Серия ' + (Number(latest.episode) || 1));
+      if (latest.year && latest.year !== '—') subParts.push(latest.year);
+      if (latest.genre) subParts.push(String(latest.genre).split(',')[0].trim());
+      const leftLabel = pos > 15 ? 'Остановились на ' + fmtTime(pos) : 'Недавно открыто';
+      const rightLabel = dur > pos && pos > 0 ? 'Осталось ' + fmtTime(dur - pos) : (dur > 0 ? fmtTime(dur) : '');
+      el.classList.remove('hidden');
+      el.innerHTML =
+        (bg ? '<div class="hero-bg"><img src="' + esc(bg) + '" alt="" referrerpolicy="no-referrer" onerror="this.remove()"></div>' : '') +
+        '<div class="hero-vignette"></div>' +
+        '<div class="hero-inner">' +
+          '<div class="hero-pill">Продолжить просмотр</div>' +
+          '<h1 class="hero-title">' + esc(latest.title || 'Без названия') + '</h1>' +
+          (subParts.length ? '<div class="hero-sub">' + esc(subParts.join(' • ')) + '</div>' : '') +
+          '<div class="hero-progress-wrap">' +
+            '<div class="hero-progress-meta"><span>' + esc(leftLabel) + '</span><span>' + esc(rightLabel) + '</span></div>' +
+            '<div class="hero-progress-bar"><span style="width:' + Math.max(pct, pos > 15 ? 3 : 0) + '%"></span></div>' +
+          '</div>' +
+          '<div class="hero-actions">' +
+            '<button class="btn primary" data-hero="resume" type="button">▶ Продолжить просмотр</button>' +
+            '<button class="btn glass" data-hero="detail" type="button">О тайтле</button>' +
+          '</div>' +
+        '</div>';
+      el.querySelector('[data-hero="resume"]').addEventListener('click', function () {
+        continueFromHistory(latest);
+      });
+      el.querySelector('[data-hero="detail"]').addEventListener('click', function () {
+        openDetail(P.getItem(latest.normalizedMediaKey) || P.itemFromHistory(latest));
+      });
+      return;
+    }
+
+    const firstItem = shelves[0] && shelves[0].items && shelves[0].items[0];
+    if (!firstItem) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    const bg = firstItem.backdropURL || firstItem.posterURL || '';
+    const subParts = [];
+    if (Number(firstItem.rating) > 0) subParts.push('★ ' + Number(firstItem.rating).toFixed(1));
+    if (firstItem.year && firstItem.year !== '—') subParts.push(firstItem.year);
+    if (firstItem.genre) subParts.push(firstItem.genre);
+    el.classList.remove('hidden');
+    el.innerHTML =
+      (bg ? '<div class="hero-bg"><img src="' + esc(bg) + '" alt="" referrerpolicy="no-referrer" onerror="this.remove()"></div>' : '') +
+      '<div class="hero-vignette"></div>' +
+      '<div class="hero-inner">' +
+        '<div class="hero-pill">Рекомендуем</div>' +
+        '<h1 class="hero-title">' + esc(firstItem.title) + '</h1>' +
+        (subParts.length ? '<div class="hero-sub">' + esc(subParts.join(' • ')) + '</div>' : '') +
+        (firstItem.description ? '<p class="hero-desc">' + esc(firstItem.description) + '</p>' : '') +
+        '<div class="hero-actions">' +
+          '<button class="btn primary" data-hero="play" type="button">▶ Смотреть</button>' +
+          '<button class="btn glass" data-hero="detail" type="button">Подробнее</button>' +
+        '</div>' +
+      '</div>';
+    el.querySelector('[data-hero="play"]').addEventListener('click', function () {
+      playItem(firstItem, 1, 1, null);
+    });
+    el.querySelector('[data-hero="detail"]').addEventListener('click', function () {
+      openDetail(firstItem);
+    });
+  }
+
+  function renderHomeRecent(uniqueHist) {
+    const el = $('homeRecent');
+    if (!el) return;
+    const rest = uniqueHist.slice(1, 15);
+    if (!rest.length) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    el.classList.remove('hidden');
+    el.innerHTML = '<h2 class="shelf-title">Вы недавно смотрели</h2>' +
+      '<div class="shelf-row">' + rest.map(function (h) {
+        const it = P.getItem(h.normalizedMediaKey) || P.itemFromHistory(h);
+        return cardHtml(it, true);
+      }).join('') + '</div>';
+  }
+
   function renderHome() {
     const shelves = P.getShelves(ui.category);
+    const uniqueHist = getUniqueHistory();
+    renderHomeHero(uniqueHist, shelves);
+    renderHomeRecent(uniqueHist);
     if (!shelves.length) {
       $('homeShelves').innerHTML = '<div class="empty-state">Каталог пуст.</div>';
       return;
@@ -496,108 +600,38 @@
   //  Настройки
   // ---------------------------------------------------------------------------
 
+  // ---------------------------------------------------------------------------
+  //  Панель аккаунта (модальное окно из правого верхнего угла) и Настройки
+  // ---------------------------------------------------------------------------
+
   let appVersion = '2.0.0';
+  let authEventsBound = false;
 
-  function renderSettings() {
-    const st = S.state;
-    const autoplay = autoplayNext();
-    const isReg = ui.authMode === 'register';
-    $('settingsContainer').innerHTML =
-      '<div class="card" id="accountCard">' +
-        '<div class="card-title">Аккаунт и синхронизация</div>' +
-        '<p class="card-desc">Один аккаунт для ПК, Android и iOS: история просмотров, прогресс и таймкоды синхронизируются через ваш сервер на ноутбуке. Адрес сервера уже встроен в приложение — вводить его не нужно. ' + esc(CFG.EMAIL_HINT) + '</p>' +
-        '<div id="accLoggedOut">' +
-          '<div class="segmented" id="authModeTabs">' +
-            '<button class="seg-btn' + (isReg ? '' : ' active') + '" data-mode="login" type="button">Вход</button>' +
-            '<button class="seg-btn' + (isReg ? ' active' : '') + '" data-mode="register" type="button">Регистрация</button>' +
-          '</div>' +
-          '<div class="field" id="accNameField"' + (isReg ? '' : ' style="display:none"') + '>' +
-            '<label for="accName">Имя (необязательно)</label>' +
-            '<input id="accName" class="input" type="text" autocomplete="off" placeholder="Как к вам обращаться">' +
-          '</div>' +
-          '<div class="field">' +
-            '<label for="accEmail">Email</label>' +
-            '<input id="accEmail" class="input" type="email" autocomplete="email" spellcheck="false" placeholder="you@yandex.ru">' +
-          '</div>' +
-          '<div class="field">' +
-            '<label for="accPassword">Пароль (не менее 6 символов)</label>' +
-            '<input id="accPassword" class="input" type="password" autocomplete="new-password" placeholder="••••••">' +
-          '</div>' +
-          '<div class="account-actions">' +
-            '<button id="accSubmitBtn" class="btn primary" type="button">Войти</button>' +
-          '</div>' +
-          '<div id="accCodeBox" class="code-box hidden">' +
-            '<div class="code-hint">Код подтверждения отправлен на <span id="accCodeSentTo"></span></div>' +
-            '<div id="accDebugCode" class="debug-code hidden"></div>' +
-            '<div class="field">' +
-              '<label for="accCode">Код из письма (6 цифр)</label>' +
-              '<input id="accCode" class="input" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="8">' +
-            '</div>' +
-            '<div class="account-actions">' +
-              '<button id="accVerifyBtn" class="btn primary" type="button">Подтвердить код</button>' +
-              '<button id="accResendBtn" class="btn" type="button">Отправить код ещё раз</button>' +
-            '</div>' +
-          '</div>' +
-        '</div>' +
-        '<div id="accLoggedIn" class="hidden">' +
-          '<div class="account-user">' +
-            '<div class="avatar" id="accAvatar">U</div>' +
-            '<div>' +
-              '<div class="u-email" id="accUserEmail"></div>' +
-              '<div class="u-name" id="accUserName"></div>' +
-            '</div>' +
-          '</div>' +
-          '<div class="account-actions">' +
-            '<button id="accSyncBtn" class="btn primary" type="button">Синхронизировать сейчас</button>' +
-            '<button id="accLogoutBtn" class="btn" type="button">Выйти из аккаунта</button>' +
-          '</div>' +
-        '</div>' +
-        '<div id="accMessage" class="account-message hidden"></div>' +
-      '</div>' +
-
-      '<div class="card">' +
-        '<div class="card-title">Где указать почту Яндекса</div>' +
-        '<p class="card-desc">Приложение не хранит почтовые данные — всё настраивается в файлах на ноутбуке, где запущен сервер. Адрес сервера уже встроен в приложение.</p>' +
-        '<div class="info-row">' +
-          '<div>' +
-            '<div class="i-title">Почта для кодов подтверждения</div>' +
-            '<div class="i-desc">Файл <code>server/config.json</code> → поля <code>smtp.username</code> (логин@yandex.ru), <code>smtp.password</code> (пароль приложения Яндекса) и <code>smtp.from_email</code>. Пока почта не настроена, код подтверждения показывается прямо на экране.</div>' +
-          '</div>' +
-        '</div>' +
-        '<div class="info-row">' +
-          '<div>' +
-            '<div class="i-title">Запуск сервера</div>' +
-            '<div class="i-desc">Запустите <code>server/start_server.bat</code> (Windows) или <code>server/start_server.sh</code>. Подробная инструкция — <code>server/README.md</code>. Адрес для приложений вводить не нужно — он уже встроен (работает через Tailscale Funnel, пока запущены ноутбук и сервер).</div>' +
-          '</div>' +
-        '</div>' +
-        '<div class="info-row">' +
-          '<div>' +
-            '<div class="i-title">Адрес сервера (встроен)</div>' +
-            '<div class="i-desc"><code>' + esc(CFG.SYNC_DEFAULT_SERVER_URL || '') + '</code> — публичный HTTPS-адрес через Tailscale Funnel. Поле ввода адреса из настроек убрано.</div>' +
-          '</div>' +
-        '</div>' +
-      '</div>' +
-
-      '<div class="card">' +
-        '<div class="card-title">Воспроизведение</div>' +
-        '<div class="info-row">' +
-          '<div>' +
-            '<div class="i-title">Автоматически включать следующую серию</div>' +
-            '<div class="i-desc">Когда серия заканчивается, плеер сам запускает следующую.</div>' +
-          '</div>' +
-          '<div class="switch' + (autoplay ? ' on' : '') + '" id="autoplaySwitch" role="switch" aria-checked="' + (autoplay ? 'true' : 'false') + '" tabindex="0"></div>' +
-        '</div>' +
-      '</div>' +
-
-      '<div class="card">' +
-        '<div class="card-title">О приложении</div>' +
-        '<p class="card-desc">KinoStream для ПК · версия ' + esc(appVersion) + '. История просмотров хранится локально и синхронизируется через ваш сервер (server/server.py).</p>' +
-      '</div>';
-
-    bindSettingsEvents();
+  function openAuthModal() {
+    bindAuthEvents();
+    updateAccountUi(S.state);
+    $('authOverlay').classList.remove('hidden');
+    if (!S.state.token) {
+      setTimeout(function () {
+        const el = $('accEmail');
+        if (el) el.focus();
+      }, 40);
+    }
   }
 
-  function bindSettingsEvents() {
+  function closeAuthModal() {
+    $('authOverlay').classList.add('hidden');
+  }
+
+  function bindAuthEvents() {
+    if (authEventsBound) return;
+    authEventsBound = true;
+
+    $('authCloseBtn').addEventListener('click', closeAuthModal);
+    $('authOverlay').addEventListener('click', function (e) {
+      if (e.target === $('authOverlay')) closeAuthModal();
+    });
+
     document.querySelectorAll('#authModeTabs .seg-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         ui.authMode = btn.dataset.mode === 'register' ? 'register' : 'login';
@@ -613,10 +647,6 @@
     const emailInput = $('accEmail');
     const passInput = $('accPassword');
     const codeInput = $('accCode');
-    nameInput.value = ui.authForm.name;
-    emailInput.value = ui.authForm.email;
-    passInput.value = ui.authForm.password;
-    codeInput.value = ui.authForm.code;
     nameInput.addEventListener('input', function () { ui.authForm.name = nameInput.value; });
     emailInput.addEventListener('input', function () { ui.authForm.email = emailInput.value; });
     passInput.addEventListener('input', function () { ui.authForm.password = passInput.value; });
@@ -635,10 +665,8 @@
       if (ok) {
         ui.authForm.code = '';
         ui.authForm.password = '';
-        const c = $('accCode');
-        if (c) c.value = '';
-        const p = $('accPassword');
-        if (p) p.value = '';
+        codeInput.value = '';
+        passInput.value = '';
       }
     });
     $('accResendBtn').addEventListener('click', function () {
@@ -646,6 +674,65 @@
     });
     $('accSyncBtn').addEventListener('click', function () { S.syncNow(false); });
     $('accLogoutBtn').addEventListener('click', function () { S.logout(); });
+  }
+
+  function renderSettings() {
+    const st = S.state;
+    const autoplay = autoplayNext();
+    const prefQ = localStorage.getItem('ks_preferred_quality') || 'auto';
+    const userLabel = st.token
+      ? ((st.user && (st.user.email || st.user.name)) || 'Вы вошли в аккаунт')
+      : 'Вход и регистрация теперь доступны по кнопке в правом верхнем углу.';
+    $('settingsContainer').innerHTML =
+      '<div class="card">' +
+        '<div class="card-title">Аккаунт</div>' +
+        '<div class="info-row">' +
+          '<div>' +
+            '<div class="i-title">' + (st.token ? esc(userLabel) : 'Не выполнен вход') + '</div>' +
+            '<div class="i-desc">' + (st.token ? 'История просмотров синхронизируется с Android и iOS.' : esc(userLabel)) + '</div>' +
+          '</div>' +
+          '<button id="settingsOpenAuthBtn" class="btn primary small" type="button">' + (st.token ? 'Открыть' : 'Войти') + '</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="card-title">Воспроизведение</div>' +
+        '<div class="info-row">' +
+          '<div>' +
+            '<div class="i-title">Автоматически включать следующую серию</div>' +
+            '<div class="i-desc">Когда серия заканчивается, плеер сам запускает следующую.</div>' +
+          '</div>' +
+          '<div class="switch' + (autoplay ? ' on' : '') + '" id="autoplaySwitch" role="switch" aria-checked="' + (autoplay ? 'true' : 'false') + '" tabindex="0"></div>' +
+        '</div>' +
+        '<div class="info-row">' +
+          '<div>' +
+            '<div class="i-title">Предпочитаемое качество видео</div>' +
+            '<div class="i-desc">Применяется при запуске новых видео, также можно менять прямо в плеере.</div>' +
+          '</div>' +
+          '<select id="settingsQualitySelect" class="input" style="width:140px;height:38px">' +
+            ['auto', '1080', '720', '480', '360'].map(function (q) {
+              const label = q === 'auto' ? 'Авто' : q + 'p';
+              return '<option value="' + q + '"' + (prefQ === q ? ' selected' : '') + '>' + label + '</option>';
+            }).join('') +
+          '</select>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="card-title">О приложении</div>' +
+        '<p class="card-desc">KinoStream для ПК · версия ' + esc(appVersion) + '. Встроенный сервер синхронизации: <code>' + esc(CFG.SYNC_DEFAULT_SERVER_URL || '') + '</code>.</p>' +
+      '</div>';
+
+    const openBtn = $('settingsOpenAuthBtn');
+    if (openBtn) openBtn.addEventListener('click', openAuthModal);
+
+    const qSel = $('settingsQualitySelect');
+    if (qSel) {
+      qSel.addEventListener('change', function () {
+        try { localStorage.setItem('ks_preferred_quality', qSel.value); } catch (_e) {}
+        if (player) applyQualityPreference(player);
+      });
+    }
 
     const sw = $('autoplaySwitch');
     function toggleAutoplay() {
@@ -873,17 +960,38 @@
       const stream = await P.resolveStream(play.item, play.season, play.episode, play.plan);
       if (player !== play) return;
       $('playerSource').textContent = stream.sourceName || 'Онлайн';
-      attachStream(play, stream);
+      play.streamQualities = Array.isArray(stream.qualities) ? stream.qualities : [];
+      play.activeQualityUrl = stream.url;
+      // Применяем предпочитаемое качество, если источник отдал несколько отдельных URL (Kodik/AniLibria)
+      const prefQ = getPreferredQuality();
+      let chosenStream = stream;
+      if (play.streamQualities.length > 1 && prefQ !== 'auto') {
+        const th = Number(prefQ) || 0;
+        let best = play.streamQualities[0];
+        let bestDiff = 1e9;
+        play.streamQualities.forEach(function (q) {
+          const d = Math.abs((Number(q.height) || 0) - th);
+          if (d < bestDiff) { bestDiff = d; best = q; }
+        });
+        if (best && best.url) {
+          chosenStream = Object.assign({}, stream, { url: best.url });
+          play.activeQualityUrl = best.url;
+        }
+      }
+      attachStream(play, chosenStream, null);
     } catch (e) {
       if (player !== play) return;
       showPlayerError((e && e.message) || 'Не удалось запустить видео.');
     }
   }
 
-  function attachStream(play, stream) {
+  function attachStream(play, stream, resumeAtSeconds) {
     destroyHls(play);
     play.hlsNetworkRetried = false;
-    play.seekApplied = false;
+    play.seekApplied = resumeAtSeconds !== null && resumeAtSeconds !== undefined;
+    play.pendingResumeAt = play.seekApplied ? Math.max(0, Number(resumeAtSeconds) || 0) : null;
+    play.activeQualityUrl = stream.url;
+    play.currentStreamMeta = stream;
     const url = stream.url;
     const isHls = !!stream.isHls || /\.m3u8(\?|#|$)/i.test(url);
 
@@ -897,6 +1005,15 @@
         fragLoadingTimeOut: 30000
       });
       play.hls = hls;
+      hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
+        if (player !== play) return;
+        applyQualityPreference(play);
+        renderQualityMenu(play);
+      });
+      hls.on(window.Hls.Events.LEVEL_SWITCHED, function () {
+        if (player !== play) return;
+        updateQualityButtonLabel(play);
+      });
       hls.on(window.Hls.Events.ERROR, function (_ev, data) {
         if (!data || !data.fatal || player !== play) return;
         if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
@@ -1076,6 +1193,155 @@
     updatePlayPauseUi();
   }
 
+  function getPreferredQuality() {
+    try { return localStorage.getItem('ks_preferred_quality') || 'auto'; } catch (_e) { return 'auto'; }
+  }
+
+  function levelLabel(lvl) {
+    if (!lvl) return 'Авто';
+    if (lvl.height) return lvl.height + 'p';
+    if (lvl.bitrate) return Math.round(lvl.bitrate / 1000) + ' кбит/с';
+    return 'HD';
+  }
+
+  function applyQualityPreference(play) {
+    if (!play || !play.hls || !Array.isArray(play.hls.levels) || !play.hls.levels.length) return;
+    const pref = getPreferredQuality();
+    if (pref === 'auto') {
+      play.hls.currentLevel = -1;
+      play.hls.nextLevel = -1;
+      play.selectedQuality = 'auto';
+    } else {
+      const targetH = Number(pref) || 0;
+      let bestIdx = -1;
+      let bestDiff = 1e9;
+      play.hls.levels.forEach(function (lvl, idx) {
+        const diff = Math.abs((lvl.height || 0) - targetH);
+        if (diff < bestDiff) { bestDiff = diff; bestIdx = idx; }
+      });
+      if (bestIdx >= 0) {
+        play.hls.currentLevel = bestIdx;
+        play.hls.nextLevel = bestIdx;
+        play.selectedQuality = String(bestIdx);
+      }
+    }
+    updateQualityButtonLabel(play);
+  }
+
+  function updateQualityButtonLabel(play) {
+    const btn = $('qualityBtn');
+    if (!btn) return;
+    const ext = play && Array.isArray(play.streamQualities) ? play.streamQualities : [];
+    const hlsLvls = play && play.hls && Array.isArray(play.hls.levels) ? play.hls.levels : [];
+    if (ext.length > 1) {
+      const cur = ext.find(function (q) { return q.url === play.activeQualityUrl; }) || ext[0];
+      btn.textContent = cur ? cur.label : 'Авто';
+      return;
+    }
+    if (!hlsLvls.length) {
+      btn.textContent = ext.length === 1 ? ext[0].label : 'Авто';
+      return;
+    }
+    const sel = play.selectedQuality || 'auto';
+    if (sel === 'auto') {
+      const curIdx = play.hls.currentLevel;
+      const lvl = curIdx >= 0 ? hlsLvls[curIdx] : null;
+      btn.textContent = lvl && lvl.height ? 'Авто (' + lvl.height + 'p)' : 'Авто';
+    } else {
+      const idx = Number(sel);
+      btn.textContent = levelLabel(hlsLvls[idx]);
+    }
+  }
+
+  function renderQualityMenu(play) {
+    const menu = $('qualityMenu');
+    const wrap = $('qualityWrap');
+    if (!menu || !wrap) return;
+    const ext = play && Array.isArray(play.streamQualities) ? play.streamQualities : [];
+    const hlsLvls = play && play.hls && Array.isArray(play.hls.levels) ? play.hls.levels : [];
+
+    // 1. Отдельные URL по качествам (Kodik / AniLibria)
+    if (ext.length > 1) {
+      wrap.classList.remove('hidden');
+      const curUrl = play.activeQualityUrl;
+      menu.innerHTML = ext.map(function (q) {
+        const active = q.url === curUrl;
+        return '<button class="quality-item' + (active ? ' active' : '') + '" data-qurl="' + esc(q.url) + '" data-qlabel="' + esc(q.label) + '" data-qh="' + esc(q.height || 0) + '" type="button">' + esc(q.label) + '</button>';
+      }).join('');
+      menu.querySelectorAll('.quality-item').forEach(function (b) {
+        b.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          const newUrl = b.dataset.qurl;
+          const lbl = b.dataset.qlabel;
+          const h = Number(b.dataset.qh) || 0;
+          if (h > 0) {
+            try { localStorage.setItem('ks_preferred_quality', String(h)); } catch (_e) {}
+          }
+          menu.classList.add('hidden');
+          if (newUrl && newUrl !== play.activeQualityUrl && play.currentStreamMeta) {
+            const curTime = isFinite(video.currentTime) ? video.currentTime : 0;
+            const wasPaused = video.paused;
+            play.wasPausedOnSwitch = wasPaused;
+            showToast('Качество: ' + lbl, 1100);
+            attachStream(play, Object.assign({}, play.currentStreamMeta, { url: newUrl }), curTime);
+          }
+          updateQualityButtonLabel(play);
+        });
+      });
+      updateQualityButtonLabel(play);
+      return;
+    }
+
+    // 2. Уровни внутри HLS master.m3u8
+    if (hlsLvls.length <= 1) {
+      wrap.classList.add('hidden');
+      menu.classList.add('hidden');
+      return;
+    }
+    wrap.classList.remove('hidden');
+    const sel = play.selectedQuality || 'auto';
+    const sorted = hlsLvls
+      .map(function (lvl, idx) { return { lvl: lvl, idx: idx, h: lvl.height || 0, br: lvl.bitrate || 0 }; })
+      .sort(function (a, b) { return b.h - a.h || b.br - a.br; });
+    const seen = new Set();
+    let html = '<button class="quality-item' + (sel === 'auto' ? ' active' : '') + '" data-q="auto" type="button">Авто</button>';
+    sorted.forEach(function (entry) {
+      const label = levelLabel(entry.lvl);
+      if (seen.has(label)) return;
+      seen.add(label);
+      html += '<button class="quality-item' + (sel === String(entry.idx) ? ' active' : '') + '" data-q="' + entry.idx + '" type="button">' + esc(label) + '</button>';
+    });
+    menu.innerHTML = html;
+    menu.querySelectorAll('.quality-item').forEach(function (b) {
+      b.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        const q = b.dataset.q;
+        if (!play.hls) return;
+        if (q === 'auto') {
+          play.hls.currentLevel = -1;
+          play.hls.nextLevel = -1;
+          play.selectedQuality = 'auto';
+          try { localStorage.setItem('ks_preferred_quality', 'auto'); } catch (_e) {}
+          showToast('Качество: Авто', 1100);
+        } else {
+          const idx = Number(q);
+          play.hls.currentLevel = idx;
+          play.hls.nextLevel = idx;
+          play.selectedQuality = String(idx);
+          const lvl = play.hls.levels[idx];
+          if (lvl && lvl.height) {
+            try { localStorage.setItem('ks_preferred_quality', String(lvl.height)); } catch (_e) {}
+          }
+          showToast('Качество: ' + levelLabel(lvl), 1100);
+        }
+        menu.classList.add('hidden');
+        renderQualityMenu(play);
+        updateQualityButtonLabel(play);
+      });
+    });
+    updateQualityButtonLabel(play);
+  }
+
   function closePlayer() {
     const p = player;
     if (p) {
@@ -1090,11 +1356,13 @@
       video.removeAttribute('src');
       video.load();
     } catch (_e) { /* ... */ }
+    $('qualityMenu').classList.add('hidden');
     $('playerOverlay').classList.add('hidden');
     $('playerOverlay').classList.remove('idle');
     if (document.fullscreenElement) {
       try { document.exitFullscreen(); } catch (_e) { /* ... */ }
     }
+    if (ui.view === 'home') renderHome();
     if (ui.view === 'mylib') renderMyLib();
     if (ui.detail) renderDetail();
   }
@@ -1114,7 +1382,17 @@
       const p = player;
       if (!p) return;
       hideLoading(p);
-      if (!p.seekApplied) {
+      if (p.pendingResumeAt !== null && p.pendingResumeAt !== undefined) {
+        const target = Number(p.pendingResumeAt) || 0;
+        p.pendingResumeAt = null;
+        if (target > 0) {
+          try { video.currentTime = target; } catch (_e) { /* ... */ }
+        }
+        if (p.wasPausedOnSwitch) {
+          p.wasPausedOnSwitch = false;
+          try { video.pause(); } catch (_e) {}
+        }
+      } else if (!p.seekApplied) {
         p.seekApplied = true;
         const h = S.getHistoryItem(p.contentKey);
         const pos = h ? Number(h.lastPositionSeconds) || 0 : 0;
@@ -1124,6 +1402,7 @@
           showToast('Продолжаем с ' + fmtTime(pos));
         }
       }
+      renderQualityMenu(p);
       updateProgressUi();
     });
     video.addEventListener('canplay', function () {
@@ -1200,6 +1479,21 @@
       setVolume($('volumeSlider').value);
     });
     $('fullscreenBtn').addEventListener('click', toggleFullscreen);
+    $('qualityBtn').addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (!player) return;
+      const menu = $('qualityMenu');
+      if (menu.classList.contains('hidden')) {
+        renderQualityMenu(player);
+        menu.classList.remove('hidden');
+      } else {
+        menu.classList.add('hidden');
+      }
+      bumpActivity();
+    });
+    $('playerOverlay').addEventListener('click', function (ev) {
+      if (!ev.target.closest('#qualityWrap')) $('qualityMenu').classList.add('hidden');
+    });
     $('skipIntroBtn').addEventListener('click', function () {
       if (!player || !player.started) return;
       const dur = isFinite(video.duration) ? video.duration : 0;
@@ -1255,6 +1549,11 @@
       bumpActivity();
       return;
     }
+    if (event.code === 'Escape' && !$('authOverlay').classList.contains('hidden')) {
+      event.preventDefault();
+      closeAuthModal();
+      return;
+    }
     if (event.code === 'Escape' && ui.detail) {
       event.preventDefault();
       closeDetail();
@@ -1270,7 +1569,7 @@
       btn.addEventListener('click', function () { setView(btn.dataset.view); });
     });
     $('brandHome').addEventListener('click', function () { setView('home'); });
-    $('accountBadge').addEventListener('click', function () { setView('settings'); });
+    $('accountBadge').addEventListener('click', openAuthModal);
 
     $('categoryTabs').addEventListener('click', function (event) {
       const btn = event.target.closest('.cat-btn');
@@ -1282,6 +1581,8 @@
       renderHome();
     });
 
+    $('homeRecent').addEventListener('click', onCardClick);
+    $('homeRecent').addEventListener('keydown', onCardKeydown);
     $('homeShelves').addEventListener('click', onCardClick);
     $('homeShelves').addEventListener('keydown', onCardKeydown);
     $('searchResults').addEventListener('click', onCardClick);
@@ -1293,6 +1594,7 @@
 
     $('mylibList').addEventListener('click', onMyLibClick);
 
+    bindAuthEvents();
     bindVideoEvents();
     bindPlayerControls();
 
@@ -1300,8 +1602,10 @@
 
     S.onChange(function (st) {
       updateAccountUi(st);
+      if (ui.view === 'settings') renderSettings();
     });
     S.onHistoryChange(function () {
+      if (ui.view === 'home') renderHome();
       if (ui.view === 'mylib') renderMyLib();
     });
     document.addEventListener('fullscreenchange', function () {
@@ -1326,6 +1630,15 @@
     bindStaticEvents();
     setView('home');
     updateVolumeUi();
+    updateAccountUi(S.state);
+    // Плавное скрытие анимации запуска
+    const splash = $('splashScreen');
+    if (splash) {
+      setTimeout(function () {
+        splash.classList.add('hide');
+        setTimeout(function () { splash.remove(); }, 500);
+      }, 1500);
+    }
     // Автосинхронизация истории при запуске (если пользователь вошёл в аккаунт)
     setTimeout(function () { S.autoSync(); }, 500);
   }
