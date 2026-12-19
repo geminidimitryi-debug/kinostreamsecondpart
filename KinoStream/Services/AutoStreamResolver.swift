@@ -162,7 +162,18 @@ enum AutoStreamResolver {
                 specialAnimeVideos.append(al)
             }
 
-            if !specialAnimeVideos.isEmpty && (wantsAniLibria || !kodikFound.isEmpty) {
+            if specialAnimeVideos.isEmpty {
+                let yaniVideos = await AnimeSourcesResolver.resolveYaniKodik(
+                    title: title,
+                    originalTitle: originalTitle,
+                    season: season,
+                    episode: episode,
+                    preferredVoiceover: voiceover
+                )
+                specialAnimeVideos.append(contentsOf: yaniVideos.filter { !blockedIds.contains($0.id) })
+            }
+
+            if !specialAnimeVideos.isEmpty && (wantsAniLibria || !kodikFound.isEmpty || specialAnimeVideos.contains(where: { $0.id.hasPrefix("yani_") })) {
                 return Array(specialAnimeVideos.prefix(8))
             }
         }

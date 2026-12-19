@@ -166,8 +166,18 @@ object AutoStreamResolver {
             }
 
             val wantsAniLibria = voiceover.lowercase().contains("anilibria")
+            if (specialAnimeVideos.isEmpty()) {
+                val yaniVideos = AnimeSourcesResolver.resolveYaniKodik(
+                    title = title,
+                    originalTitle = originalTitle,
+                    season = season,
+                    episode = episode,
+                    preferredVoiceover = voiceover
+                )
+                specialAnimeVideos.addAll(yaniVideos.filter { !blockedIds.contains(it.id) })
+            }
             if (specialAnimeVideos.isNotEmpty() &&
-                (wantsAniLibria || specialAnimeVideos.any { it.id.startsWith("kodik_") || it.id.startsWith("anilibria_") })
+                (wantsAniLibria || specialAnimeVideos.any { it.id.startsWith("kodik_") || it.id.startsWith("anilibria_") || it.id.startsWith("yani_") })
             ) {
                 return@withContext specialAnimeVideos.take(8)
             }

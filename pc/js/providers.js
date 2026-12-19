@@ -86,6 +86,7 @@
     const terms = nq.split(' ').filter(Boolean);
     const scored = [];
     byKey.forEach(function (item) {
+      if (isBlockedDeathNoteMovieItem(item)) return;
       const hay = norm([item.title, item.originalTitle, item.year, item.genre].join(' '));
       if (!terms.every(function (t) { return hay.indexOf(t) >= 0; })) return;
       const title = norm(item.title);
@@ -104,7 +105,31 @@
   //  AniLibria API v1
   // ---------------------------------------------------------------------------
 
+  function isBlockedDeathNoteRelease(rel) {
+    if (!rel) return false;
+    const id = Number(rel.id) || 0;
+    const n = rel.name || {};
+    const text = norm((n.main || '') + ' ' + (n.english || ''));
+    if (id === 5158) return true;
+    if (text.indexOf('тетрадь смерти') >= 0 || text.indexOf('death note') >= 0) {
+      const tval = (rel.type && rel.type.value ? String(rel.type.value) : '').toUpperCase();
+      if (tval === 'MOVIE' || !(Number(rel.episodes_total) > 1)) return true;
+    }
+    return false;
+  }
+
+  function isBlockedDeathNoteMovieItem(item) {
+    if (!item) return false;
+    if (item.normalizedKey === 'anilibria_5158') return true;
+    const text = norm((item.title || '') + ' ' + (item.originalTitle || ''));
+    if (text.indexOf('тетрадь смерти') >= 0 || text.indexOf('death note') >= 0) {
+      return !item.isSeries;
+    }
+    return false;
+  }
+
   function mapAniLibriaRelease(rel) {
+    if (isBlockedDeathNoteRelease(rel)) return null;
     const id = Number(rel && rel.id) || 0;
     if (!id) return null;
     const key = 'anilibria_' + id;
@@ -124,7 +149,7 @@
     const posterPath = cleanStr(opt.src) || cleanStr(opt.preview) || cleanStr(opt.thumbnail) ||
       cleanStr(posterObj.src) || cleanStr(posterObj.preview) || cleanStr(posterObj.thumbnail);
     const shikimoriId = rel.shikimori && Number(rel.shikimori.id) > 0 ? Number(rel.shikimori.id) : null;
-    const posterURL = buildAniLibriaImage(posterPath) || (shikimoriId ? 'https://shikimori.one/system/animes/original/' + shikimoriId + '.jpg' : null);
+    const posterURL = buildAniLibriaImage(posterPath) || (shikimoriId ? 'https://shikimori.io/system/animes/original/' + shikimoriId + '.jpg' : null);
     return {
       id: key,
       normalizedKey: key,
@@ -176,6 +201,7 @@
     const seenTitles = new Set(local.map(function (i) { return norm(i.title); }));
     const seenShiki = new Set(local.map(function (i) { return i.shikimoriId; }).filter(Boolean));
     return local.concat(remote.filter(function (i) {
+      if (isBlockedDeathNoteMovieItem(i)) return false;
       if (seenKeys.has(i.normalizedKey)) return false;
       if (seenTitles.has(norm(i.title))) return false;
       if (i.shikimoriId && seenShiki.has(i.shikimoriId)) return false;
@@ -249,19 +275,27 @@
         continue;
       }
       if (!list.length) continue;
+      const filteredList = list.filter(function (r) {
+        if (isBlockedDeathNoteRelease(r)) return false;
+        const isMovie = r.type && String(r.type.value || '').toUpperCase() === 'MOVIE';
+        if (item.isSeries && Number(item.episodeCount) > 1 && isMovie) return false;
+        return true;
+      });
+      if (!filteredList.length) continue;
+      const pool = filteredList;
       if (item.shikimoriId) {
-        const byShiki = list.find(function (r) {
+        const byShiki = pool.find(function (r) {
           return r && r.shikimori && Number(r.shikimori.id) === Number(item.shikimoriId);
         });
         if (byShiki) return Number(byShiki.id);
       }
       const nq = norm(q);
-      const exact = list.find(function (r) {
+      const exact = pool.find(function (r) {
         const n = (r && r.name) || {};
         return norm(n.main) === nq || norm(n.english) === nq;
       });
       if (exact) return Number(exact.id);
-      const partial = list.find(function (r) {
+      const partial = pool.find(function (r) {
         const n = (r && r.name) || {};
         const a = norm(n.main);
         const b = norm(n.english);
@@ -269,7 +303,7 @@
           (b && (b.indexOf(nq) >= 0 || nq.indexOf(b) >= 0 && b.length >= 4));
       });
       if (partial) return Number(partial.id);
-      if (list[0] && Number(list[0].id)) return Number(list[0].id);
+      // Не возвращаем случайный релиз с другого аниме (например, «Тетрадь дружбы Нацумэ» вместо «Тетрадь смерти»).
     }
     return null;
   }
@@ -500,7 +534,11 @@
             };
           }
         }
-      } catch (_e) { /* ниже — резервный список по количеству серий */ }
+      } catch (_e) { /* ниже — YummyAnime/Kodik или резервный список по количеству серий */ }
+      try {
+        const ykPlan = await fetchYummyEpisodePlan(item);
+        if (ykPlan && ykPlan.seasons && ykPlan.seasons.length) return ykPlan;
+      } catch (_e) {}
       return {
         kind: 'anilibria',
         releaseId: null,
@@ -626,10 +664,218 @@
     return item.normalizedKey;
   }
 
+  const yaniVideosCache = new Map(); // animeId -> videos[]
+
+  function rot18Base64Decode(src) {
+    let rot = '';
+    for (let i = 0; i < src.length; i++) {
+      const c = src.charCodeAt(i);
+      if (c >= 65 && c <= 90) rot += String.fromCharCode(65 + ((c - 65 + 18) % 26));
+      else if (c >= 97 && c <= 122) rot += String.fromCharCode(97 + ((c - 97 + 18) % 26));
+      else rot += src.charAt(i);
+    }
+    const pad = rot.length % 4 === 0 ? rot : rot + '===='.slice(rot.length % 4);
+    return atob(pad);
+  }
+
+  async function resolveKodikFtor(iframeUrl) {
+    const res = await window.KSBridge.fetchText(iframeUrl, {
+      headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://yummyani.me/' },
+      timeoutMs: 15000
+    });
+    if (!res.ok || !res.text) return null;
+    const html = res.text;
+    const grab = function (re) {
+      const m = re.exec(html);
+      return m ? m[1] : null;
+    };
+    const d = grab(/var\s+domain\s*=\s*"([^"]+)"/);
+    const dSign = grab(/var\s+d_sign\s*=\s*"([^"]+)"/);
+    const pd = grab(/var\s+pd\s*=\s*"([^"]+)"/);
+    const pdSign = grab(/var\s+pd_sign\s*=\s*"([^"]+)"/);
+    const ref = grab(/var\s+ref\s*=\s*"([^"]+)"/);
+    const refSign = grab(/var\s+ref_sign\s*=\s*"([^"]+)"/);
+    const vType = grab(/vInfo\.type\s*=\s*'([^']+)'/);
+    const vHash = grab(/vInfo\.hash\s*=\s*'([^']+)'/);
+    const vId = grab(/vInfo\.id\s*=\s*'([^']+)'/);
+    if (!d || !dSign || !pd || !pdSign || !ref || !refSign || !vType || !vHash || !vId) return null;
+
+    let host = 'kodikplayer.com';
+    try { host = new URL(iframeUrl).host || host; } catch (_e) {}
+    const body = new URLSearchParams({
+      d: d, d_sign: dSign, pd: pd, pd_sign: pdSign, ref: ref, ref_sign: refSign,
+      bad_user: 'false', cdn_is_working: 'true', type: vType, hash: vHash, id: vId
+    }).toString();
+
+    const ftor = await window.KSBridge.fetchJson('https://' + host + '/ftor', {
+      method: 'POST',
+      headers: {
+        'User-Agent': MOBILE_UA,
+        'Referer': iframeUrl,
+        'Origin': 'https://' + host,
+        'X-Requested-With': 'XMLHttpRequest',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+      },
+      body: body,
+      timeoutMs: 15000
+    });
+    if (!ftor.ok || !ftor.data || !ftor.data.links) return null;
+    const links = ftor.data.links;
+    const qs = Object.keys(links).sort(function (a, b) { return (Number(b) || 0) - (Number(a) || 0); });
+    for (let i = 0; i < qs.length; i++) {
+      const arr = links[qs[i]];
+      if (!Array.isArray(arr) || !arr[0] || !arr[0].src) continue;
+      try {
+        const decoded = rot18Base64Decode(arr[0].src).trim();
+        if (decoded) return decoded.indexOf('//') === 0 ? 'https:' + decoded : decoded;
+      } catch (_e) {}
+    }
+    return null;
+  }
+
+  async function fetchYummyEpisodePlan(item) {
+    const animeId = await findYummyAnimeId(item, 1);
+    if (!animeId) return null;
+    const videos = await getYummyVideos(animeId);
+    if (!videos || !videos.length) return null;
+    const epSet = new Set();
+    videos.forEach(function (v) {
+      const data = v && v.data;
+      if (!data || String(data.player || '').toLowerCase().indexOf('kodik') < 0) return;
+      const n = Number(v.number);
+      if (n > 0 && Number.isInteger(n)) epSet.add(n);
+    });
+    if (!epSet.size) return null;
+    const epNums = Array.from(epSet).sort(function (a, b) { return a - b; });
+    return {
+      kind: 'yummy',
+      releaseId: animeId,
+      hasRealTitles: false,
+      seasons: [{
+        season: 1,
+        episodes: epNums.map(function (n) { return { season: 1, episode: n, title: 'Серия ' + n }; })
+      }]
+    };
+  }
+
+  async function findYummyAnimeId(item, season) {
+    const queries = [item.title, item.originalTitle].map(cleanStr).filter(Boolean);
+    for (let qi = 0; qi < queries.length; qi++) {
+      const r = await window.KSBridge.fetchJson('https://api.yani.tv/anime?q=' + encodeURIComponent(queries[qi]), {
+        headers: { 'User-Agent': MOBILE_UA },
+        timeoutMs: 15000
+      });
+      if (!r.ok || !r.data || !Array.isArray(r.data.response)) continue;
+      const nTitle = norm(item.title);
+      const nOrig = norm(item.originalTitle);
+      const cands = r.data.response.filter(function (a) {
+        if (!a || !a.anime_id || !a.title) return false;
+        const slug = String(a.anime_url || '').toLowerCase();
+        if (slug.indexOf('film') >= 0 || slug.indexOf('movie') >= 0) return false;
+        const nt = norm(a.title);
+        return nt === nTitle || nt.indexOf(nTitle) >= 0 || (nOrig && nt.indexOf(nOrig) >= 0);
+      }).sort(function (a, b) { return (Number(a.year) || 9999) - (Number(b.year) || 9999); });
+      if (cands.length) {
+        let picked = cands.find(function (a) {
+          const nt = norm(a.title);
+          return nt.indexOf('перезапись') < 0 && nt.indexOf('глазами') < 0;
+        }) || cands[0];
+        if (season > 1 && cands.length >= season) {
+          picked = cands.find(function (a) { return norm(a.title).indexOf(String(season)) >= 0; }) || cands[season - 1];
+        }
+        return picked.anime_id;
+      }
+    }
+    return null;
+  }
+
+  async function getYummyVideos(animeId) {
+    let videos = yaniVideosCache.get(animeId);
+    if (videos) return videos;
+    const vr = await window.KSBridge.fetchJson('https://api.yani.tv/anime/' + animeId + '/videos', {
+      headers: { 'User-Agent': MOBILE_UA },
+      timeoutMs: 15000
+    });
+    if (!vr.ok || !vr.data || !Array.isArray(vr.data.response)) return null;
+    videos = vr.data.response;
+    yaniVideosCache.set(animeId, videos);
+    return videos;
+  }
+
+  async function resolveYummyKodik(item, season, episode) {
+    const animeId = await findYummyAnimeId(item, season);
+    if (!animeId) return null;
+    const videos = await getYummyVideos(animeId);
+    if (!videos) return null;
+
+    const cands = [];
+    const seen = new Set();
+    videos.forEach(function (v) {
+      const data = v && v.data;
+      if (!data || String(data.player || '').toLowerCase().indexOf('kodik') < 0) return;
+      if (Number(v.number) !== Number(episode)) return;
+      let ifr = cleanStr(v.iframe_url);
+      if (!ifr) return;
+      if (ifr.indexOf('//') === 0) ifr = 'https:' + ifr;
+      if (!/^https?:\/\//i.test(ifr) || seen.has(ifr)) return;
+      seen.add(ifr);
+      const dub = cleanStr(data.dubbing) || 'Озвучка';
+      const dl = norm(dub);
+      let prio = 50;
+      if (dl.indexOf('дублир') >= 0 || dl.indexOf('дубляж') >= 0) prio += 100;
+      else if (dl.indexOf('2x2') >= 0 || dl.indexOf('anilibria') >= 0 || dl.indexOf('anidub') >= 0 || dl.indexOf('студийн') >= 0) prio += 70;
+      else if (dl.indexOf('субтитр') >= 0) prio += 20;
+      cands.push({ dub: dub, ifr: ifr, prio: prio });
+    });
+    cands.sort(function (a, b) { return b.prio - a.prio; });
+    for (let i = 0; i < Math.min(3, cands.length); i++) {
+      try {
+        const hls = await resolveKodikFtor(cands[i].ifr);
+        if (hls) return { url: hls, sourceName: 'Kodik • ' + cands[i].dub, isHls: true };
+      } catch (_e) {}
+    }
+    return null;
+  }
+
+  async function resolveRuTubeFallback(item, season, episode) {
+    const q = item.isSeries
+      ? (item.title + ' ' + season + ' сезон ' + episode + ' серия')
+      : (item.title + (item.year && item.year !== '—' ? ' ' + item.year : ''));
+    const sr = await window.KSBridge.fetchJson('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q), {
+      headers: { 'User-Agent': MOBILE_UA },
+      timeoutMs: 12000
+    });
+    if (!sr.ok || !sr.data || !Array.isArray(sr.data.results)) return null;
+    const minDur = item.isSeries ? 1000 : 3600;
+    const nt = norm(item.title);
+    const hits = sr.data.results.filter(function (x) {
+      if (!x || !x.id || Number(x.duration) < minDur) return false;
+      const vt = norm(x.title || '');
+      if (vt.indexOf('трейлер') >= 0 || vt.indexOf('обзор') >= 0) return false;
+      return vt.indexOf(nt.split(' ')[0]) >= 0;
+    });
+    for (let i = 0; i < Math.min(3, hits.length); i++) {
+      const pr = await window.KSBridge.fetchJson('https://rutube.ru/api/play/options/' + hits[i].id + '/?format=json&no_404=true', {
+        headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://rutube.ru/' },
+        timeoutMs: 10000
+      });
+      const bal = pr.ok && pr.data && pr.data.video_balancer;
+      const hls = bal && (bal.m3u8 || bal.hls);
+      if (hls && /^https?:\/\//i.test(hls)) {
+        return { url: hls, sourceName: 'RuTube (HLS)', isHls: true };
+      }
+    }
+    return null;
+  }
+
   async function resolveStream(item, season, episode, plan) {
     if (!item.isSeries) {
-      if (item.kpId) return resolveDatavex(item.kpId, false, 1, 1);
-      throw new Error('Для этого фильма не указан источник (Kinopoisk ID).');
+      if (item.kpId) {
+        try { return await resolveDatavex(item.kpId, false, 1, 1); } catch (_e) {}
+      }
+      const rt = await resolveRuTubeFallback(item, 1, 1);
+      if (rt) return rt;
+      throw new Error(item.kpId ? 'Не удалось загрузить поток для этого фильма. Попробуйте ещё раз.' : 'Для этого фильма не указан источник.');
     }
     const isAnime = item.isAnime || /^(anilibria_|shiki_|builtin_a)/.test(String(item.normalizedKey || ''));
     if (isAnime) {
@@ -656,11 +902,24 @@
             }
             return { url: fresh.hls, sourceName: 'AniLibria (HLS)', isHls: true };
           }
-        } catch (_e) { /* ниже — понятная ошибка */ }
+        } catch (_e) {}
       }
-      throw new Error('Не удалось найти серию ' + episode + ' в AniLibria. Проверьте подключение к интернету и попробуйте ещё раз.');
+      // 3. Резерв YummyAnime + Kodik HLS (для «Тетрадь смерти» и др. тайтлов вне AniLibria)
+      try {
+        const yk = await resolveYummyKodik(item, season, episode);
+        if (yk) return yk;
+      } catch (_e) {}
+      const animeKp = item.kpId || extractKinopoiskIdFromPoster(item.posterURL);
+      if (animeKp) {
+        try { return await resolveDatavex(animeKp, true, season, episode); } catch (_e) {}
+      }
+      throw new Error('Не удалось найти серию ' + episode + '. Проверьте подключение к интернету и попробуйте ещё раз.');
     }
-    if (item.kpId) return resolveDatavex(item.kpId, true, season, episode);
+    if (item.kpId) {
+      try { return await resolveDatavex(item.kpId, true, season, episode); } catch (_e) {}
+    }
+    const rtSeries = await resolveRuTubeFallback(item, season, episode);
+    if (rtSeries) return rtSeries;
     throw new Error('Источник видео не найден для этого тайтла.');
   }
 

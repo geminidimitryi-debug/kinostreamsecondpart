@@ -69,6 +69,22 @@ enum SourcesConfig {
     /// «Слово пацана. Кровь на асфальте» (Kinopoisk ID 5304403): datavex-плеер, 1 сезон / 9 серий.
     static let defaultSlovoPatsanaSiteTemplate = "https://api.datavex.ws/embed/kp/5304403?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
+    /// «Кухня» (Kinopoisk ID 687595): 6 сезонов по 20 серий.
+    static let defaultKuhnyaSiteTemplate = "https://api.datavex.ws/embed/kp/687595?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    /// «Кухня. Война за отель» (Kinopoisk ID 1291108).
+    static let defaultKuhnyaHotelSiteTemplate = "https://api.datavex.ws/embed/kp/1291108?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    /// «Отель Элеон» (Kinopoisk ID 988784).
+    static let defaultHotelEleonSiteTemplate = "https://api.datavex.ws/embed/kp/988784?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    /// «Обитель тьмы» (2018, Kinopoisk ID 1063128).
+    static let defaultObitelTmySiteTemplate = "https://api.datavex.ws/embed/kp/1063128?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    /// «Иллюзия обмана» (2013, Kinopoisk ID 522892) и «Иллюзия обмана 2» (2016, Kinopoisk ID 786958).
+    static let defaultIllusion1SiteTemplate = "https://api.datavex.ws/embed/kp/522892?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+    static let defaultIllusion2SiteTemplate = "https://api.datavex.ws/embed/kp/786958?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
     /// Исключения, чтобы спин-оффы «Декстера» не открывали сериал 2006 года.
     static let dexterExcludedKeywords = [
         "первородный", "original sin", "new blood", "новая кровь", "воскрешение", "resurrection"
@@ -93,6 +109,38 @@ enum SourcesConfig {
             ],
             siteName: "Слово пацана (онлайн)",
             urlTemplate: defaultSlovoPatsanaSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords: ["кухня. война за отель", "война за отель"],
+            siteName: "Кухня: Война за отель (онлайн)",
+            urlTemplate: defaultKuhnyaHotelSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords: ["кухня", "kuhnya"],
+            excludedKeywords: ["война за отель", "последняя битва", "в париже", "адская", "дьявольская", "мама"],
+            siteName: "Кухня (онлайн)",
+            urlTemplate: defaultKuhnyaSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords: ["отель элеон", "hotel eleon"],
+            siteName: "Отель Элеон (онлайн)",
+            urlTemplate: defaultHotelEleonSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords: ["обитель тьмы"],
+            siteName: "Обитель тьмы (онлайн)",
+            urlTemplate: defaultObitelTmySiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords: ["иллюзия обмана 2", "now you see me 2"],
+            siteName: "Иллюзия обмана 2 (онлайн)",
+            urlTemplate: defaultIllusion2SiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords: ["иллюзия обмана", "now you see me"],
+            excludedKeywords: ["2", "3", "обзор", "трейлер"],
+            siteName: "Иллюзия обмана (онлайн)",
+            urlTemplate: defaultIllusion1SiteTemplate
         )
     ]
 

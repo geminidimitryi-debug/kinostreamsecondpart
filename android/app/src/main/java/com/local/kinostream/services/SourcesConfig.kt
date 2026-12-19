@@ -41,6 +41,24 @@ object SourcesConfig {
     const val defaultSlovoPatsanaSiteTemplate =
         "https://api.datavex.ws/embed/kp/5304403?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
+    const val defaultKuhnyaSiteTemplate =
+        "https://api.datavex.ws/embed/kp/687595?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    const val defaultKuhnyaHotelSiteTemplate =
+        "https://api.datavex.ws/embed/kp/1291108?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    const val defaultHotelEleonSiteTemplate =
+        "https://api.datavex.ws/embed/kp/988784?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    const val defaultObitelTmySiteTemplate =
+        "https://api.datavex.ws/embed/kp/1063128?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    const val defaultIllusion1SiteTemplate =
+        "https://api.datavex.ws/embed/kp/522892?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    const val defaultIllusion2SiteTemplate =
+        "https://api.datavex.ws/embed/kp/786958?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
     val dexterExcludedKeywords = listOf(
         "первородный", "original sin", "new blood", "новая кровь", "воскрешение", "resurrection"
     )
@@ -64,6 +82,38 @@ object SourcesConfig {
             ),
             siteName = "Слово пацана (онлайн)",
             urlTemplate = defaultSlovoPatsanaSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords = listOf("кухня. война за отель", "война за отель"),
+            siteName = "Кухня: Война за отель (онлайн)",
+            urlTemplate = defaultKuhnyaHotelSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords = listOf("кухня", "kuhnya"),
+            excludedKeywords = listOf("война за отель", "последняя битва", "в париже", "адская", "дьявольская", "мама"),
+            siteName = "Кухня (онлайн)",
+            urlTemplate = defaultKuhnyaSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords = listOf("отель элеон", "hotel eleon"),
+            siteName = "Отель Элеон (онлайн)",
+            urlTemplate = defaultHotelEleonSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords = listOf("обитель тьмы"),
+            siteName = "Обитель тьмы (онлайн)",
+            urlTemplate = defaultObitelTmySiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords = listOf("иллюзия обмана 2", "now you see me 2"),
+            siteName = "Иллюзия обмана 2 (онлайн)",
+            urlTemplate = defaultIllusion2SiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords = listOf("иллюзия обмана", "now you see me"),
+            excludedKeywords = listOf("2", "3", "обзор", "трейлер"),
+            siteName = "Иллюзия обмана (онлайн)",
+            urlTemplate = defaultIllusion1SiteTemplate
         )
     )
 

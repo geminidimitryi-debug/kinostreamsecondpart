@@ -697,6 +697,7 @@ struct UniversalPlayerView: View {
         let blocked = episodeRule?.blockedVideoIds ?? []
         let isAnime = request.media.normalizedKey.hasPrefix("anilibria_") ||
             request.media.normalizedKey.hasPrefix("shiki_") ||
+            request.media.normalizedKey.hasPrefix("builtin_a") ||
             request.media.genre.lowercased().contains("аниме")
 
         resolvedVideos = await AutoStreamResolver.resolve(

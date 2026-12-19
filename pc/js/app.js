@@ -61,7 +61,7 @@
     const rating = Number(item.rating);
     let html = '<div class="poster' + (extraClass ? ' ' + extraClass : '') + '">';
     html += '<span class="poster-fallback">' + letter + '</span>';
-    if (src) html += '<img src="' + esc(src) + '" alt="" loading="lazy" onerror="this.remove()">';
+    if (src) html += '<img src="' + esc(src) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(this.dataset.fb){var s=this.dataset.fb;this.dataset.fb=\'\';this.src=s;}else{this.remove();}">';
     if (rating > 0) html += '<span class="rating-badge">' + rating.toFixed(1) + '</span>';
     if (progressPercent && progressPercent > 0) {
       html += '<div class="progress-strip"><span style="width:' + Math.min(100, progressPercent) + '%"></span></div>';
@@ -315,12 +315,12 @@
     }
 
     let html = '';
-    if (backdrop) html += '<div class="detail-backdrop"><img src="' + esc(backdrop) + '" alt="" onerror="this.remove()"></div>';
+    if (backdrop) html += '<div class="detail-backdrop"><img src="' + esc(backdrop) + '" alt="" referrerpolicy="no-referrer" onerror="this.remove()"></div>';
     else html += '<div class="detail-backdrop"></div>';
     html += '<button class="icon-btn detail-close" data-action="close" type="button" title="Закрыть (Esc)">✕</button>';
     html += '<div class="detail-body">';
     html += '<div class="detail-poster"><span class="poster-fallback">' + esc(firstLetter(item.title)) + '</span>' +
-      (posterSrc ? '<img src="' + esc(posterSrc) + '" alt="" onerror="this.remove()">' : '') + '</div>';
+      (posterSrc ? '<img src="' + esc(posterSrc) + '" alt="" referrerpolicy="no-referrer" onerror="this.remove()">' : '') + '</div>';
     html += '<div class="detail-main">';
     html += '<h1 class="detail-title">' + esc(item.title) + '</h1>';
     if (item.originalTitle && item.originalTitle !== item.title) {
@@ -450,7 +450,7 @@
     const src = h.posterURLString || h.backdropURLString || '';
     return '<div class="lib-item" data-key="' + esc(h.contentKey) + '">' +
       '<div class="lib-poster"><span class="poster-fallback">' + esc(firstLetter(h.title)) + '</span>' +
-      (src ? '<img src="' + esc(src) + '" alt="" loading="lazy" onerror="this.remove()">' : '') + '</div>' +
+      (src ? '<img src="' + esc(src) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">' : '') + '</div>' +
       '<div class="lib-info">' +
       '<div class="lib-title">' + esc(h.title) + '</div>' +
       '<div class="lib-meta">' + esc(metaParts.join(' · ')) + '</div>' +

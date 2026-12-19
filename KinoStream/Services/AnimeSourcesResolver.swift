@@ -158,9 +158,14 @@ enum AnimeSourcesResolver {
             guard !releases.isEmpty else { return nil }
 
             // 1. Оставляем ТОЛЬКО релизы, название которых действительно совпадает с искомым аниме
+            //    (исключаем фильм «Тетрадь смерти» id=5158 / MOVIE)
             let matchingReleases = releases.filter { rel in
                 let ru = rel.name?.main ?? ""
                 let en = rel.name?.english ?? ""
+                let low = normalize("\(ru) \(en)")
+                if rel.id == 5158 || ((low.contains("тетрадь смерти") || low.contains("death note")) && (rel.type?.value ?? "").uppercased() == "MOVIE") {
+                    return false
+                }
                 return titlesMatch(candidate: ru, expected: expectedTitle)
                     || titlesMatch(candidate: en, expected: expectedOriginal)
                     || titlesMatch(candidate: ru, expected: expectedOriginal)
@@ -174,7 +179,8 @@ enum AnimeSourcesResolver {
                 .filter { ($0.type?.value ?? "TV").uppercased() != "MOVIE" }
                 .sorted { ($0.year ?? 9999) < ($1.year ?? 9999) }
 
-            let pool = tvReleases.isEmpty ? matchingReleases : tvReleases
+            guard !tvReleases.isEmpty else { return nil }
+            let pool = tvReleases
 
             let chosen: AniLibriaReleaseSummary?
             if season == 1 {
@@ -299,5 +305,226 @@ enum AnimeSourcesResolver {
 
     private struct KodikSeason: Decodable {
         let episodes: [String: String]?
+    }
+
+    // MARK: - Бесплатный резервный источник аниме (Yani.tv + Kodik прямой HLS)
+
+    private actor YaniCache {
+        static let shared = YaniCache()
+        private var videos: [Int: [YaniVideo]] = [:]
+        func get(_ id: Int) -> [YaniVideo]? { videos[id] }
+        func set(_ id: Int, list: [YaniVideo]) { videos[id] = list }
+    }
+
+    private struct YaniSearchResponse: Decodable { let response: [YaniAnime]? }
+    private struct YaniAnime: Decodable {
+        let anime_id: Int?
+        let anime_url: String?
+        let title: String?
+        let year: Int?
+    }
+    private struct YaniVideosResponse: Decodable { let response: [YaniVideo]? }
+    private struct YaniVideo: Decodable, Sendable {
+        let number: String?
+        let iframe_url: String?
+        let data: YaniVideoData?
+        struct YaniVideoData: Decodable, Sendable {
+            let player: String?
+            let dubbing: String?
+        }
+    }
+
+    static func resolveYaniKodik(
+        title: String,
+        originalTitle: String,
+        season: Int,
+        episode: Int,
+        preferredVoiceover: String
+    ) async -> [ResolvedVideo] {
+        var queries: [String] = []
+        for q in [title, originalTitle].map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !q.isEmpty {
+            if !queries.contains(q) { queries.append(q) }
+        }
+
+        var targetAnimeId: Int?
+        var targetTitle = title
+
+        for q in queries {
+            var comp = URLComponents(string: "https://api.yani.tv/anime")
+            comp?.queryItems = [URLQueryItem(name: "q", value: q)]
+            guard let url = comp?.url else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 12
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+
+            guard let (data, _) = try? await URLSession.shared.data(for: req),
+                  let decoded = try? JSONDecoder().decode(YaniSearchResponse.self, from: data) else { continue }
+
+            var candidates: [(id: Int, year: Int, title: String)] = []
+            for item in decoded.response ?? [] {
+                guard let aid = item.anime_id, aid > 0, let t = item.title, !t.isEmpty else { continue }
+                let slug = (item.anime_url ?? "").lowercased()
+                if slug.contains("film") || slug.contains("movie") { continue }
+                if titlesMatch(candidate: t, expected: title)
+                    || titlesMatch(candidate: t, expected: originalTitle)
+                    || normalize(t).contains(normalize(title)) {
+                    candidates.append((aid, item.year ?? 9999, t))
+                }
+            }
+            if !candidates.isEmpty {
+                let sorted = candidates.sorted { $0.year < $1.year }
+                let picked: (id: Int, year: Int, title: String)
+                if season > 1 && sorted.count >= season {
+                    picked = sorted.first(where: { normalize($0.title).contains("\(season)") }) ?? sorted[season - 1]
+                } else {
+                    picked = sorted.first(where: { !normalize($0.title).contains("перезапись") && !normalize($0.title).contains("2") }) ?? sorted[0]
+                }
+                targetAnimeId = picked.id
+                targetTitle = picked.title
+                break
+            }
+        }
+
+        guard let animeId = targetAnimeId else { return [] }
+
+        let videos: [YaniVideo]
+        if let cached = await YaniCache.shared.get(animeId) {
+            videos = cached
+        } else {
+            guard let vURL = URL(string: "https://api.yani.tv/anime/\(animeId)/videos") else { return [] }
+            var req = URLRequest(url: vURL)
+            req.timeoutInterval = 12
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+            guard let (data, _) = try? await URLSession.shared.data(for: req),
+                  let decoded = try? JSONDecoder().decode(YaniVideosResponse.self, from: data),
+                  let list = decoded.response else { return [] }
+            await YaniCache.shared.set(animeId, list: list)
+            videos = list
+        }
+
+        let prefLow = normalize(preferredVoiceover)
+        var matches: [(dub: String, iframe: String, prio: Int)] = []
+        var seenIframes = Set<String>()
+
+        for v in videos {
+            let player = v.data?.player ?? ""
+            guard player.localizedCaseInsensitiveContains("Kodik") else { continue }
+            guard let epStr = v.number, Int(epStr.trimmingCharacters(in: .whitespacesAndNewlines)) == episode else { continue }
+            var ifr = (v.iframe_url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ifr.isEmpty else { continue }
+            if ifr.hasPrefix("//") { ifr = "https:\(ifr)" }
+            guard ifr.hasPrefix("http"), seenIframes.insert(ifr).inserted else { continue }
+
+            let dub = (v.data?.dubbing?.isEmpty == false) ? v.data!.dubbing! : "Озвучка"
+            let dLow = normalize(dub)
+            var prio = 50
+            if !prefLow.isEmpty && (dLow.contains(prefLow) || prefLow.contains(dLow)) { prio += 200 }
+            if dLow.contains("дублир") || dLow.contains("дубляж") { prio += 80 }
+            else if dLow.contains("2x2") || dLow.contains("anilibria") || dLow.contains("anidub") || dLow.contains("студийн") { prio += 60 }
+            else if dLow.contains("субтитр") { prio += 20 }
+            matches.append((dub, ifr, prio))
+        }
+
+        var out: [ResolvedVideo] = []
+        for (idx, cand) in matches.sorted(by: { $0.prio > $1.prio }).prefix(4).enumerated() {
+            guard let iframeURL = URL(string: cand.iframe),
+                  let streamURL = await extractKodikHLS(iframeURL: iframeURL) else { continue }
+            out.append(ResolvedVideo(
+                id: "yani_\(animeId)_\(episode)_\(idx)",
+                sourceName: "Kodik • \(cand.dub)",
+                title: "\(targetTitle) • \(episode) серия (\(cand.dub))",
+                durationSeconds: 1440,
+                embedURL: iframeURL,
+                directStreamURL: streamURL,
+                streamHeaders: ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"],
+                score: 340 - idx
+            ))
+            if out.count >= 2 { break }
+        }
+        return out
+    }
+
+    private static func extractKodikHLS(iframeURL: URL) async -> URL? {
+        let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        var req = URLRequest(url: iframeURL)
+        req.timeoutInterval = 12
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://yummyani.me/", forHTTPHeaderField: "Referer")
+
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let html = String(data: data, encoding: .utf8) else { return nil }
+
+        func grab(_ pattern: String) -> String? {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                  let r = Range(match.range(at: 1), in: html) else { return nil }
+            return String(html[r])
+        }
+
+        guard let d = grab(#"var\s+domain\s*=\s*"([^"]+)""#),
+              let dSign = grab(#"var\s+d_sign\s*=\s*"([^"]+)""#),
+              let pd = grab(#"var\s+pd\s*=\s*"([^"]+)""#),
+              let pdSign = grab(#"var\s+pd_sign\s*=\s*"([^"]+)""#),
+              let ref = grab(#"var\s+ref\s*=\s*"([^"]+)""#),
+              let refSign = grab(#"var\s+ref_sign\s*=\s*"([^"]+)""#),
+              let vType = grab(#"vInfo\.type\s*=\s*'([^']+)'"#),
+              let vHash = grab(#"vInfo\.hash\s*=\s*'([^']+)'"#),
+              let vId = grab(#"vInfo\.id\s*=\s*'([^']+)'"#) else { return nil }
+
+        let host = iframeURL.host ?? "kodikplayer.com"
+        guard let ftorURL = URL(string: "https://\(host)/ftor") else { return nil }
+
+        var formItems = URLComponents()
+        formItems.queryItems = [
+            URLQueryItem(name: "d", value: d),
+            URLQueryItem(name: "d_sign", value: dSign),
+            URLQueryItem(name: "pd", value: pd),
+            URLQueryItem(name: "pd_sign", value: pdSign),
+            URLQueryItem(name: "ref", value: ref),
+            URLQueryItem(name: "ref_sign", value: refSign),
+            URLQueryItem(name: "bad_user", value: "false"),
+            URLQueryItem(name: "cdn_is_working", value: "true"),
+            URLQueryItem(name: "type", value: vType),
+            URLQueryItem(name: "hash", value: vHash),
+            URLQueryItem(name: "id", value: vId)
+        ]
+
+        var postReq = URLRequest(url: ftorURL)
+        postReq.httpMethod = "POST"
+        postReq.timeoutInterval = 12
+        postReq.httpBody = formItems.percentEncodedQuery?.data(using: .utf8)
+        postReq.setValue(ua, forHTTPHeaderField: "User-Agent")
+        postReq.setValue(iframeURL.absoluteString, forHTTPHeaderField: "Referer")
+        postReq.setValue("https://\(host)", forHTTPHeaderField: "Origin")
+        postReq.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        postReq.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+
+        guard let (fData, _) = try? await URLSession.shared.data(for: postReq),
+              let root = try? JSONSerialization.jsonObject(with: fData) as? [String: Any],
+              let links = root["links"] as? [String: [[String: Any]]] else { return nil }
+
+        let bestKey = links.keys.sorted { (Int($0) ?? 0) > (Int($1) ?? 0) }.first
+        guard let key = bestKey,
+              let src = links[key]?.first?["src"] as? String, !src.isEmpty else { return nil }
+
+        var rotated = ""
+        for scalar in src.unicodeScalars {
+            let v = scalar.value
+            if v >= 65 && v <= 90 {
+                rotated.unicodeScalars.append(UnicodeScalar(65 + ((v - 65 + 18) % 26))!)
+            } else if v >= 97 && v <= 122 {
+                rotated.unicodeScalars.append(UnicodeScalar(97 + ((v - 97 + 18) % 26))!)
+            } else {
+                rotated.unicodeScalars.append(scalar)
+            }
+        }
+        let rem = rotated.count % 4
+        let padded = rem == 0 ? rotated : rotated + String(repeating: "=", count: 4 - rem)
+        guard let b64Data = Data(base64Encoded: padded),
+              let decoded = String(data: b64Data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !decoded.isEmpty else { return nil }
+
+        let urlStr = decoded.hasPrefix("//") ? "https:\(decoded)" : decoded
+        return URL(string: urlStr)
     }
 }

@@ -218,11 +218,13 @@ def parse_anime(obj_src):
     for args in parse_make_calls(block):
         if len(args) < 9:
             continue
-        a = [parse_value(x) for x in args[:9]]
-        item_id, shiki_id, title, orig, year, rating, genre, desc, ep_count = a
+        a = [parse_value(x) for x in args[:10]]
+        item_id, shiki_id, title, orig, year, rating, genre, desc, ep_count = a[:9]
+        poster_override = a[9] if len(a) >= 10 and isinstance(a[9], str) and a[9].startswith("http") else None
         key = "builtin_" + str(item_id)
-        poster = "https://shikimori.one/system/animes/original/%s.jpg" % shiki_id
-        items.append({
+        poster = poster_override or ("https://shikimori.io/system/animes/original/%s.jpg" % shiki_id)
+        kp_m = re.search(r"/kp/(\d+)\.(?:jpg|jpeg|png|webp)", poster, re.I)
+        entry = {
             "id": key,
             "normalizedKey": key,
             "shikimoriId": int(shiki_id),
@@ -240,7 +242,10 @@ def parse_anime(obj_src):
             "backdropURL": poster,
             "pageURL": "https://anilibria.top",
             "collection": "anime",
-        })
+        }
+        if kp_m:
+            entry["kpId"] = int(kp_m.group(1))
+        items.append(entry)
     return items
 
 
@@ -254,25 +259,25 @@ def build_shelves(movies, series, anime):
     russian = [m for m in movies if m["collection"] == "russian"]
     soviet = [m for m in movies if m["collection"] == "soviet"]
     movie_shelves = [
-        shelf("bi_top25", "Лучшие фильмы", movies, 25),
+        shelf("bi_top25", "Лучшие фильмы", movies, 40),
         shelf("bi_russian", "Русское кино", russian),
         shelf("bi_soviet", "Советская классика", soviet),
-        shelf("bi_scifi", "Фантастика", [m for m in movies if "фантастика" in m["genre"]], 30),
-        shelf("bi_action", "Боевики и криминал", [m for m in movies if "боевик" in m["genre"] or "криминал" in m["genre"]], 30),
-        shelf("bi_comedy", "Комедии", [m for m in movies if "комедия" in m["genre"]], 30),
-        shelf("bi_thriller", "Триллеры и драмы", [m for m in movies if "триллер" in m["genre"] or "драма" in m["genre"]], 30),
+        shelf("bi_scifi", "Фантастика", [m for m in movies if "фантастика" in m["genre"]], 60),
+        shelf("bi_action", "Боевики и криминал", [m for m in movies if "боевик" in m["genre"] or "криминал" in m["genre"]], 60),
+        shelf("bi_comedy", "Комедии", [m for m in movies if "комедия" in m["genre"]], 60),
+        shelf("bi_thriller", "Триллеры и драмы", [m for m in movies if "триллер" in m["genre"] or "драма" in m["genre"]], 60),
     ]
     russian_series = [s for s in series if s["collection"] == "russian"]
     series_shelves = [
-        shelf("bs_pop", "Популярные сериалы", series, 15),
+        shelf("bs_pop", "Популярные сериалы", series, 35),
         shelf("bs_ru", "Российские сериалы", russian_series),
-        shelf("bs_crime", "Криминал и триллеры", [s for s in series if "криминал" in s["genre"] or "триллер" in s["genre"]], 20),
-        shelf("bs_drama", "Драмы и детективы", [s for s in series if "драма" in s["genre"] or "детектив" in s["genre"]], 20),
-        shelf("bs_scifi", "Фантастика и фэнтези", [s for s in series if "фантастика" in s["genre"] or "фэнтези" in s["genre"]], 20),
-        shelf("bs_comedy", "Комедии", [s for s in series if "комедия" in s["genre"]], 20),
+        shelf("bs_crime", "Криминал и триллеры", [s for s in series if "криминал" in s["genre"] or "триллер" in s["genre"]], 50),
+        shelf("bs_drama", "Драмы и детективы", [s for s in series if "драма" in s["genre"] or "детектив" in s["genre"]], 50),
+        shelf("bs_scifi", "Фантастика и фэнтези", [s for s in series if "фантастика" in s["genre"] or "фэнтези" in s["genre"]], 50),
+        shelf("bs_comedy", "Комедии", [s for s in series if "комедия" in s["genre"]], 50),
     ]
     anime_shelves = [
-        shelf("ba_best", "Лучшие аниме", anime, 10),
+        shelf("ba_best", "Лучшие аниме", anime, 28),
         shelf("ba_action", "Экшен и фэнтези", [a for a in anime if "экшен" in a["genre"] or "фэнтези" in a["genre"]]),
         shelf("ba_sports", "Спортивные аниме", [a for a in anime if "спорт" in a["genre"]]),
     ]

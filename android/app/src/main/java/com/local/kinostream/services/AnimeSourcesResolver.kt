@@ -205,6 +205,10 @@ object AnimeSourcesResolver {
         val matching = releases.filter { rel ->
             val ru = rel.mainName
             val en = rel.englishName
+            val low = "$ru $en".lowercase().replace('ё', 'е')
+            if (rel.id == 5158 || ((low.contains("тетрадь смерти") || low.contains("death note")) && rel.typeValue.equals("MOVIE", ignoreCase = true))) {
+                return@filter false
+            }
             titlesMatch(ru, expectedTitle) ||
                 titlesMatch(en, expectedOriginal) ||
                 titlesMatch(ru, expectedOriginal) ||
@@ -216,7 +220,7 @@ object AnimeSourcesResolver {
             .filter { it.typeValue.ifEmpty { "TV" }.uppercase() != "MOVIE" }
             .sortedBy { it.year ?: 9999 }
 
-        val pool = if (tvReleases.isEmpty()) matching else tvReleases
+        val pool = if (tvReleases.isEmpty()) return null else tvReleases
 
         val chosen = if (season == 1) {
             pool.firstOrNull { rel ->
@@ -305,5 +309,194 @@ object AnimeSourcesResolver {
 
         val required = if (expTokens.size <= 3) expTokens.size else ceil(expTokens.size * 0.8).toInt()
         return matched >= required
+    }
+
+    // MARK: - Бесплатный резервный источник аниме (Yani.tv + Kodik прямой HLS)
+
+    private val yaniVideosCache = java.util.concurrent.ConcurrentHashMap<Int, JSONArray>()
+
+    suspend fun resolveYaniKodik(
+        title: String,
+        originalTitle: String,
+        season: Int,
+        episode: Int,
+        preferredVoiceover: String
+    ): List<ResolvedVideo> = withContext(Dispatchers.IO) {
+        val client = HttpClientProvider.client.newBuilder()
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+
+        val queries = listOf(title, originalTitle)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        var targetAnimeId: Int? = null
+        var targetTitle = title
+
+        for (q in queries) {
+            val searchUrl = Uri.parse("https://api.yani.tv/anime").buildUpon()
+                .appendQueryParameter("q", q)
+                .build()
+                .toString()
+            val body = httpGetWithRetry(client, searchUrl) ?: continue
+            val arr = runCatching { JSONObject(body).optJSONArray("response") }.getOrNull() ?: continue
+            val candidates = mutableListOf<Triple<Int, Int, String>>() // id, year, name
+            for (i in 0 until arr.length()) {
+                val a = arr.optJSONObject(i) ?: continue
+                val aid = a.optInt("anime_id")
+                val t = a.optCleanString("title")
+                val yr = if (a.has("year") && !a.isNull("year")) a.optInt("year") else 9999
+                val slug = a.optCleanString("anime_url").lowercase()
+                if (aid <= 0 || t.isEmpty()) continue
+                if (slug.contains("film") || slug.contains("movie")) continue
+                if (titlesMatch(t, title) || titlesMatch(t, originalTitle) || normalize(t).contains(normalize(title))) {
+                    candidates.add(Triple(aid, yr, t))
+                }
+            }
+            if (candidates.isNotEmpty()) {
+                val sorted = candidates.sortedBy { it.second }
+                val picked = if (season > 1 && sorted.size >= season) {
+                    sorted.firstOrNull { normalize(it.third).contains("$season") } ?: sorted[season - 1]
+                } else {
+                    sorted.firstOrNull { !normalize(it.third).contains("перезапись") && !normalize(it.third).contains("2") } ?: sorted.first()
+                }
+                targetAnimeId = picked.first
+                targetTitle = picked.third
+                break
+            }
+        }
+
+        val animeId = targetAnimeId ?: return@withContext emptyList()
+        val videos = yaniVideosCache[animeId] ?: run {
+            val vBody = httpGetWithRetry(client, "https://api.yani.tv/anime/$animeId/videos") ?: return@withContext emptyList()
+            val arr = runCatching { JSONObject(vBody).optJSONArray("response") }.getOrNull() ?: return@withContext emptyList()
+            yaniVideosCache[animeId] = arr
+            arr
+        }
+
+        val prefLow = normalize(preferredVoiceover)
+        data class EpCand(val dub: String, val iframe: String, val priority: Int)
+        val matches = mutableListOf<EpCand>()
+        val seenIframes = mutableSetOf<String>()
+
+        for (i in 0 until videos.length()) {
+            val v = videos.optJSONObject(i) ?: continue
+            val data = v.optJSONObject("data") ?: continue
+            val player = data.optCleanString("player")
+            if (!player.contains("Kodik", ignoreCase = true)) continue
+            val epNum = v.optCleanString("number").toIntOrNull() ?: continue
+            if (epNum != episode) continue
+            var ifr = v.optCleanString("iframe_url")
+            if (ifr.isEmpty()) continue
+            if (ifr.startsWith("//")) ifr = "https:$ifr"
+            if (!ifr.startsWith("http") || !seenIframes.add(ifr)) continue
+            val dub = data.optCleanString("dubbing").ifEmpty { "Озвучка" }
+            val dLow = normalize(dub)
+            var prio = 50
+            if (prefLow.isNotEmpty() && (dLow.contains(prefLow) || prefLow.contains(dLow))) prio += 200
+            if (dLow.contains("дублир") || dLow.contains("дубляж")) prio += 80
+            else if (dLow.contains("2x2") || dLow.contains("anilibria") || dLow.contains("anidub") || dLow.contains("студийн")) prio += 60
+            else if (dLow.contains("субтитр")) prio += 20
+            matches.add(EpCand(dub, ifr, prio))
+        }
+
+        val out = mutableListOf<ResolvedVideo>()
+        for ((idx, cand) in matches.sortedByDescending { it.priority }.take(4).withIndex()) {
+            val m3u8 = extractKodikHLS(client, cand.iframe) ?: continue
+            out.add(
+                ResolvedVideo(
+                    id = "yani_${animeId}_${episode}_$idx",
+                    sourceName = "Kodik • ${cand.dub}",
+                    title = "$targetTitle • $episode серия (${cand.dub})",
+                    durationSeconds = 1440,
+                    embedURL = cand.iframe,
+                    directStreamURL = m3u8,
+                    streamHeaders = mapOf("User-Agent" to HttpClientProvider.MOBILE_USER_AGENT),
+                    score = 340 - idx
+                )
+            )
+            if (out.size >= 2) break
+        }
+        out
+    }
+
+    private fun extractKodikHLS(client: okhttp3.OkHttpClient, iframeUrl: String): String? {
+        val html = runCatching {
+            val req = Request.Builder()
+                .url(iframeUrl)
+                .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+                .header("Referer", "https://yummyani.me/")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            }
+        }.getOrNull() ?: return null
+
+        fun grabVar(name: String): String? =
+            Regex("var\\s+$name\\s*=\\s*\"([^\"]+)\"").find(html)?.groupValues?.get(1)
+
+        val d = grabVar("domain") ?: return null
+        val dSign = grabVar("d_sign") ?: return null
+        val pd = grabVar("pd") ?: return null
+        val pdSign = grabVar("pd_sign") ?: return null
+        val ref = grabVar("ref") ?: return null
+        val refSign = grabVar("ref_sign") ?: return null
+        val vType = Regex("""vInfo\.type\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1) ?: return null
+        val vHash = Regex("""vInfo\.hash\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1) ?: return null
+        val vId = Regex("""vInfo\.id\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1) ?: return null
+
+        val host = runCatching { Uri.parse(iframeUrl).host }.getOrNull() ?: "kodikplayer.com"
+        val form = okhttp3.FormBody.Builder()
+            .add("d", d)
+            .add("d_sign", dSign)
+            .add("pd", pd)
+            .add("pd_sign", pdSign)
+            .add("ref", ref)
+            .add("ref_sign", refSign)
+            .add("bad_user", "false")
+            .add("cdn_is_working", "true")
+            .add("type", vType)
+            .add("hash", vHash)
+            .add("id", vId)
+            .build()
+
+        val ftorJson = runCatching {
+            val req = Request.Builder()
+                .url("https://$host/ftor")
+                .post(form)
+                .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+                .header("Referer", iframeUrl)
+                .header("Origin", "https://$host")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                JSONObject(resp.body?.string().orEmpty())
+            }
+        }.getOrNull() ?: return null
+
+        val links = ftorJson.optJSONObject("links") ?: return null
+        val bestQuality = links.keys().asSequence().sortedByDescending { it.toIntOrNull() ?: 0 }.firstOrNull() ?: return null
+        val arr = links.optJSONArray(bestQuality) ?: return null
+        val src = arr.optJSONObject(0)?.optCleanString("src").orEmpty()
+        if (src.isEmpty()) return null
+
+        val rotated = buildString {
+            for (ch in src) {
+                when (ch) {
+                    in 'A'..'Z' -> append('A' + ((ch - 'A' + 18) % 26))
+                    in 'a'..'z' -> append('a' + ((ch - 'a' + 18) % 26))
+                    else -> append(ch)
+                }
+            }
+        }
+        val decoded = runCatching {
+            val padded = rotated + "=".repeat((4 - rotated.length % 4) % 4)
+            String(android.util.Base64.decode(padded, android.util.Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrNull()?.trim().orEmpty()
+        if (decoded.isEmpty()) return null
+        return if (decoded.startsWith("//")) "https:$decoded" else if (decoded.startsWith("http")) decoded else null
     }
 }

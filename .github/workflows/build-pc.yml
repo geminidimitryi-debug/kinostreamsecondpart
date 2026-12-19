@@ -46,9 +46,35 @@ jobs:
           Compress-Archive -Path "pc/dist/KinoStream-win32-x64" -DestinationPath "KinoStream-PC-win32-x64.zip" -Force
           Get-Item KinoStream-PC-win32-x64.zip | Select-Object Name, Length
 
-      - name: Upload PC artifact
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "pc/installer/KinoStream.iss"
+          if (-not (Test-Path "pc/dist/KinoStream-Setup-win32-x64.exe")) {
+            Write-Error "KinoStream-Setup-win32-x64.exe not found"
+            exit 1
+          }
+          Get-Item "pc/dist/KinoStream-Setup-win32-x64.exe" | Select-Object Name, Length
+
+      - name: Upload PC artifact (ZIP)
         uses: actions/upload-artifact@v4
         with:
           name: KinoStream-PC-Windows
           path: KinoStream-PC-win32-x64.zip
+          if-no-files-found: error
+
+      - name: Upload PC installer artifact (Inno Setup EXE)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KinoStream-PC-Installer
+          path: pc/dist/KinoStream-Setup-win32-x64.exe
           if-no-files-found: error
