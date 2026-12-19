@@ -803,7 +803,18 @@ def detect_local_ips() -> List[str]:
             add(str(info[4][0]))
     except OSError:
         pass
+    # Адреса Tailscale (диапазон 100.64.0.0/10) — они работают из любой сети, ставим их первыми.
+    ips.sort(key=lambda ip: 0 if is_tailscale_ip(ip) else 1)
     return ips
+
+
+def is_tailscale_ip(ip: str) -> bool:
+    """True для адреса Tailscale из диапазона 100.64.0.0/10."""
+    parts = ip.split(".")
+    if len(parts) != 4 or not all(p.isdigit() for p in parts):
+        return False
+    a, b = int(parts[0]), int(parts[1])
+    return a == 100 and 64 <= b <= 127
 
 
 def main() -> None:
@@ -858,7 +869,10 @@ def main() -> None:
         if ips:
             print("[KinoStream] Адрес для приложений (Настройки -> Аккаунт и синхронизация -> Адрес сервера):", flush=True)
             for ip in ips:
-                print(f"           http://{ip}:{port}", flush=True)
+                if is_tailscale_ip(ip):
+                    print(f"           http://{ip}:{port}   <- Tailscale: работает из любой сети (если Tailscale включён)", flush=True)
+                else:
+                    print(f"           http://{ip}:{port}   <- только домашняя Wi-Fi / локальная сеть", flush=True)
         else:
             print("[KinoStream] Не удалось определить IP автоматически. Введите в командной строке ipconfig и возьмите IPv4-адрес.", flush=True)
     else:
