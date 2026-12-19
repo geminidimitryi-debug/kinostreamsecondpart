@@ -2,14 +2,12 @@ import SwiftUI
 import SwiftData
 
 /// Секция «Аккаунт и синхронизация» в настройках iOS.
-/// Позволяет указать адрес сервера на ноутбуке, зарегистрироваться по email с кодом,
-/// войти и синхронизировать историю просмотров с Android / ПК.
+/// Регистрация по email с кодом, вход и синхронизация истории просмотров с Android / ПК.
+/// Адрес сервера встроен в приложение и в настройках не редактируется.
 struct AccountSettingsSection: View {
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var account = AccountSync.shared
 
-    @State private var serverURLDraft: String = ""
-    @State private var serverInitialized = false
     @State private var mode: AuthMode = .login
     @State private var email = ""
     @State private var password = ""
@@ -26,8 +24,6 @@ struct AccountSettingsSection: View {
 
     var body: some View {
         Section {
-            serverURLRow
-
             if account.isLoggedIn {
                 loggedInRows
             } else {
@@ -43,36 +39,7 @@ struct AccountSettingsSection: View {
         } header: {
             Text("Аккаунт и синхронизация")
         } footer: {
-            Text("Сервер синхронизации запускается на ноутбуке (инструкция — server/README.md). Укажите его адрес, например http://192.168.1.50:8080. История просмотров, таймкоды и прогресс синхронизируются между Android, iOS и ПК. \(SyncConfig.emailHint)")
-        }
-        .onAppear {
-            if !serverInitialized {
-                serverURLDraft = account.serverURL
-                serverInitialized = true
-            }
-        }
-    }
-
-    // MARK: - Адрес сервера
-
-    private var serverURLRow: some View {
-        HStack(spacing: 8) {
-            TextField("Адрес сервера (http://192.168.1.50:8080)", text: $serverURLDraft)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .font(.subheadline)
-                .foregroundStyle(.white)
-                .onChange(of: serverURLDraft) { _, newValue in
-                    account.setServerURL(newValue)
-                }
-            if account.serverURL.isEmpty {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(KPTheme.accentOrange)
-            } else {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(KPTheme.ratingGreen)
-            }
+            Text("Сервер синхронизации работает на ноутбуке; адрес сервера уже встроен в приложение. История просмотров, таймкоды и прогресс синхронизируются между Android, iOS и ПК. \(SyncConfig.emailHint)")
         }
     }
 
@@ -257,7 +224,7 @@ struct AccountSettingsSection: View {
                     errorText = err.message
                 }
             } catch {
-                errorText = "Не удалось связаться с сервером. Проверьте адрес и что сервер запущен."
+                errorText = "Не удалось связаться с сервером. Проверьте, что ноутбук включён, сервер запущен и есть интернет."
             }
             busyAction = false
         }
@@ -278,7 +245,7 @@ struct AccountSettingsSection: View {
             } catch let err as SyncServerError {
                 errorText = err.message
             } catch {
-                errorText = "Не удалось связаться с сервером. Проверьте адрес и что сервер запущен."
+                errorText = "Не удалось связаться с сервером. Проверьте, что ноутбук включён, сервер запущен и есть интернет."
             }
             busyAction = false
         }
@@ -294,7 +261,7 @@ struct AccountSettingsSection: View {
             } catch let err as SyncServerError {
                 errorText = err.message
             } catch {
-                errorText = "Не удалось связаться с сервером. Проверьте адрес и что сервер запущен."
+                errorText = "Не удалось связаться с сервером. Проверьте, что ноутбук включён, сервер запущен и есть интернет."
             }
             busyAction = false
         }

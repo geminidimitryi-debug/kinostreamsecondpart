@@ -421,7 +421,7 @@
     if (!st.token) {
       el.textContent = 'История хранится на этом компьютере. Войдите в аккаунт в Настройках, чтобы синхронизировать её с Android и iOS.';
     } else if (!st.serverUrl) {
-      el.textContent = 'Аккаунт: ' + ((st.user && st.user.email) || '') + '. Укажите адрес сервера в Настройках.';
+      el.textContent = 'Аккаунт: ' + ((st.user && st.user.email) || '') + '. Сервер синхронизации недоступен.';
     } else if (st.lastSyncAt) {
       el.textContent = 'Аккаунт: ' + ((st.user && st.user.email) || '') + ' · синхронизировано ' + fmtSyncTime(st.lastSyncAt) + (st.isSyncing ? ' · обновляем…' : '');
     } else {
@@ -505,11 +505,7 @@
     $('settingsContainer').innerHTML =
       '<div class="card" id="accountCard">' +
         '<div class="card-title">Аккаунт и синхронизация</div>' +
-        '<p class="card-desc">Один аккаунт для ПК, Android и iOS: история просмотров, прогресс и таймкоды синхронизируются через ваш сервер на ноутбуке. ' + esc(CFG.EMAIL_HINT) + '</p>' +
-        '<div class="field">' +
-          '<label for="setServerUrl">Адрес сервера синхронизации</label>' +
-          '<input id="setServerUrl" class="input" type="text" spellcheck="false" autocomplete="off" placeholder="http://192.168.1.50:8080" value="' + esc(st.serverUrl) + '">' +
-        '</div>' +
+        '<p class="card-desc">Один аккаунт для ПК, Android и iOS: история просмотров, прогресс и таймкоды синхронизируются через ваш сервер на ноутбуке. Адрес сервера уже встроен в приложение — вводить его не нужно. ' + esc(CFG.EMAIL_HINT) + '</p>' +
         '<div id="accLoggedOut">' +
           '<div class="segmented" id="authModeTabs">' +
             '<button class="seg-btn' + (isReg ? '' : ' active') + '" data-mode="login" type="button">Вход</button>' +
@@ -560,8 +556,8 @@
       '</div>' +
 
       '<div class="card">' +
-        '<div class="card-title">Где указать почту Яндекса и сервер</div>' +
-        '<p class="card-desc">Приложение не хранит почтовые данные — всё настраивается в файлах на ноутбуке, где запущен сервер.</p>' +
+        '<div class="card-title">Где указать почту Яндекса</div>' +
+        '<p class="card-desc">Приложение не хранит почтовые данные — всё настраивается в файлах на ноутбуке, где запущен сервер. Адрес сервера уже встроен в приложение.</p>' +
         '<div class="info-row">' +
           '<div>' +
             '<div class="i-title">Почта для кодов подтверждения</div>' +
@@ -571,13 +567,13 @@
         '<div class="info-row">' +
           '<div>' +
             '<div class="i-title">Запуск сервера</div>' +
-            '<div class="i-desc">Запустите <code>server/start_server.bat</code> (Windows) или <code>server/start_server.sh</code>. Подробная инструкция — <code>server/README.md</code>. В приложениях укажите адрес вида <code>http://192.168.1.50:8080</code> (или адрес Tailscale / туннеля).</div>' +
+            '<div class="i-desc">Запустите <code>server/start_server.bat</code> (Windows) или <code>server/start_server.sh</code>. Подробная инструкция — <code>server/README.md</code>. Адрес для приложений вводить не нужно — он уже встроен (работает через Tailscale Funnel, пока запущены ноутбук и сервер).</div>' +
           '</div>' +
         '</div>' +
         '<div class="info-row">' +
           '<div>' +
-            '<div class="i-title">Адрес сервера по умолчанию</div>' +
-            '<div class="i-desc">Можно вписать в коде: <code>pc/js/config.js</code> → <code>SYNC_DEFAULT_SERVER_URL</code>, <code>KinoStream/Services/AccountSync.swift</code> → <code>SyncConfig.defaultServerURL</code>, <code>android/.../services/SyncConfig.kt</code> → <code>defaultServerURL</code>.</div>' +
+            '<div class="i-title">Адрес сервера (встроен)</div>' +
+            '<div class="i-desc"><code>' + esc(CFG.SYNC_DEFAULT_SERVER_URL || '') + '</code> — публичный HTTPS-адрес через Tailscale Funnel. Поле ввода адреса из настроек убрано.</div>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -602,13 +598,6 @@
   }
 
   function bindSettingsEvents() {
-    const serverInput = $('setServerUrl');
-    serverInput.addEventListener('input', function () { S.setServerURL(serverInput.value); });
-    serverInput.addEventListener('change', function () {
-      serverInput.value = S.normalizeServerUrl(serverInput.value);
-      S.setServerURL(serverInput.value);
-    });
-
     document.querySelectorAll('#authModeTabs .seg-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         ui.authMode = btn.dataset.mode === 'register' ? 'register' : 'login';
@@ -674,7 +663,7 @@
     const badge = $('accountBadge');
     if (st.token) {
       const name = (st.user && (st.user.email || st.user.name)) || 'Аккаунт';
-      const title = st.isSyncing ? 'Синхронизация…' : (st.serverUrl ? 'Аккаунт и синхронизация' : 'Укажите адрес сервера в Настройках');
+      const title = st.isSyncing ? 'Синхронизация…' : 'Аккаунт и синхронизация';
       badge.innerHTML = '<span class="avatar">' + esc(firstLetter(name)) + '</span>' +
         '<span class="badge-text">' + esc(name) + '</span>' +
         '<span class="dot' + (st.serverUrl ? '' : ' offline') + '"></span>';
@@ -729,7 +718,7 @@
 
     const msg = $('accMessage');
     let msgText = st.message || '';
-    if (!msgText && !st.serverUrl) msgText = 'Укажите адрес сервера синхронизации (например, http://192.168.1.50:8080).';
+    if (!msgText && !st.serverUrl) msgText = 'Сервер синхронизации недоступен. Проверьте подключение к интернету.';
     if (msgText) {
       msg.classList.remove('hidden');
       msg.textContent = msgText;

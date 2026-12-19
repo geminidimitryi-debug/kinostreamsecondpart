@@ -25,15 +25,6 @@
     return value;
   }
 
-  function isLoopbackUrl(raw) {
-    try {
-      const host = new URL(normalizeServerUrl(raw)).hostname.toLowerCase();
-      return host === 'localhost' || host === '0.0.0.0' || host === '::1' || host.indexOf('127.') === 0;
-    } catch (_e) {
-      return false;
-    }
-  }
-
   function readJson(key, fallback) {
     try {
       const raw = localStorage.getItem(key);
@@ -69,19 +60,25 @@
   //  Состояние
   // ---------------------------------------------------------------------------
 
+  const builtInServer = normalizeServerUrl(CFG.SYNC_DEFAULT_SERVER_URL || '');
   let initialServer = localStorage.getItem(KEYS.server);
-  if (initialServer === null) initialServer = CFG.SYNC_DEFAULT_SERVER_URL || '';
-  // Сохранённый «петлевой» адрес (127.x / localhost) не работает с других устройств —
-  // заменяем его на встроенный адрес сервера по умолчанию. Лишний /api/health в адресе отрезаем.
-  if (initialServer && CFG.SYNC_DEFAULT_SERVER_URL && isLoopbackUrl(initialServer)) {
-    initialServer = CFG.SYNC_DEFAULT_SERVER_URL;
-    try { localStorage.setItem(KEYS.server, initialServer); } catch (_e) { /* хранилище недоступно */ }
-  } else if (initialServer) {
+  // Адрес сервера встроен в приложение (поле ввода в настройках убрано):
+  // всегда используем встроенный адрес и заменяем сохранённый старый/локальный.
+  if (builtInServer) {
+    initialServer = builtInServer;
+    try {
+      if (localStorage.getItem(KEYS.server) !== builtInServer) {
+        localStorage.setItem(KEYS.server, builtInServer);
+      }
+    } catch (_e) { /* хранилище недоступно */ }
+  } else if (initialServer !== null) {
     const normalizedStored = normalizeServerUrl(initialServer);
-    if (normalizedStored && normalizedStored !== initialServer) {
+    if (normalizedStored !== initialServer) {
       initialServer = normalizedStored;
       try { localStorage.setItem(KEYS.server, initialServer); } catch (_e) { /* хранилище недоступно */ }
     }
+  } else {
+    initialServer = '';
   }
 
   const state = {
@@ -146,7 +143,7 @@
   async function api(method, path, body, auth) {
     const base = normalizeServerUrl(state.serverUrl);
     if (!base) {
-      throw apiError('no_server', 'Укажите адрес сервера синхронизации (например, http://192.168.1.50:8080)', 0);
+      throw apiError('no_server', 'Адрес сервера не настроен в приложении. Переустановите приложение.', 0);
     }
     const headers = { 'Accept': 'application/json' };
     let payload = null;

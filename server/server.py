@@ -55,6 +55,8 @@ from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = BASE_DIR / "config.json"
+# Публичный адрес, встроенный в приложения (Tailscale Funnel на ноутбуке).
+PUBLIC_APP_URL = "https://desktop-goem5ab.tail20214e.ts.net"
 MAX_BODY_BYTES = 4 * 1024 * 1024
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 SYNC_ITEM_FIELDS = (
@@ -858,25 +860,15 @@ def main() -> None:
         print(f"[KinoStream] Не удалось открыть порт {port}: {exc}", flush=True)
         print(
             f"            Возможно, порт {port} уже занят другой программой (например, сайтом).\n"
-            f"            Измените \"port\" в config.json на другой (например, 8090) и запустите сервер снова,\n"
-            f"            а в приложениях укажите адрес с этим портом: http://IP:8090.",
+            f"            Измените \"port\" в config.json на другой (например, 8090), запустите сервер снова\n"
+            f"            и перенастройте Tailscale Funnel на новый порт (tailscale funnel --bg 8090).\n"
+            f"            Адрес в приложениях менять не нужно — он встроен.",
             flush=True,
         )
         raise SystemExit(1)
     print("[KinoStream] Сервер запущен.", flush=True)
-    if host in ("0.0.0.0", "::", ""):
-        ips = detect_local_ips()
-        if ips:
-            print("[KinoStream] Адрес для приложений (Настройки -> Аккаунт и синхронизация -> Адрес сервера):", flush=True)
-            for ip in ips:
-                if is_tailscale_ip(ip):
-                    print(f"           http://{ip}:{port}   <- Tailscale: работает из любой сети (если Tailscale включён)", flush=True)
-                else:
-                    print(f"           http://{ip}:{port}   <- только домашняя Wi-Fi / локальная сеть", flush=True)
-        else:
-            print("[KinoStream] Не удалось определить IP автоматически. Введите в командной строке ipconfig и возьмите IPv4-адрес.", flush=True)
-    else:
-        print(f"[KinoStream] Адрес сервера: http://{host}:{port}", flush=True)
+    print(f"[KinoStream] Адрес сервера встроен в приложения: {PUBLIC_APP_URL}", flush=True)
+    print("[KinoStream] Он работает из любой сети, пока запущены этот сервер и Tailscale Funnel (tailscale funnel --bg 8080).", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

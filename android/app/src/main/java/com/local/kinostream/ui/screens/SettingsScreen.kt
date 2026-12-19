@@ -281,7 +281,6 @@ fun SettingsScreen(
 private fun AccountSettingsSection() {
     val state by AccountSync.state.collectAsState()
     val scope = rememberCoroutineScope()
-    var serverUrlDraft by remember { mutableStateOf(state.serverUrl) }
     var mode by remember { mutableStateOf(0) } // 0 — вход, 1 — регистрация
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -291,19 +290,10 @@ private fun AccountSettingsSection() {
     SettingsSection(
         header = "АККАУНТ И СИНХРОНИЗАЦИЯ",
         footer = "Сервер синхронизации запускается на ноутбуке (инструкция — server/README.md). " +
-            "Укажите его адрес, например http://192.168.1.50:8080. История просмотров, таймкоды и прогресс " +
+            "Адрес сервера уже встроен в приложение. История просмотров, таймкоды и прогресс " +
             "синхронизируются между Android, iOS и ПК. ${SyncConfig.emailHint} " +
-            "Логин и пароль приложения Яндекса вписываются в server/config.json на ноутбуке."
+            "Данные почты Яндекса вписываются в server/config.json на ноутбуке."
     ) {
-        SettingsInputField(
-            label = "Адрес сервера (http://192.168.1.50:8080)",
-            value = serverUrlDraft,
-            onValueChange = {
-                serverUrlDraft = it
-                AccountSync.updateServerUrl(it)
-            }
-        )
-
         if (state.isLoggedIn) {
             val user = state.user
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

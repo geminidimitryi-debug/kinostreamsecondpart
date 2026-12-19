@@ -83,21 +83,13 @@ object AccountSync {
     fun init(context: Context) {
         if (::prefs.isInitialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Адрес сервера встроен в приложение (поле ввода в настройках убрано):
+        // всегда используем встроенный адрес и заменяем сохранённый старый/локальный.
+        val builtInUrl = normalizeServerUrl(SyncConfig.defaultServerURL)
         val storedUrl = prefs.getString(KEY_SERVER, null)
-        var savedUrl = storedUrl ?: SyncConfig.defaultServerURL
-        // Сохранённый «петлевой» адрес (127.x / localhost) с телефона/ТВ не работает —
-        // заменяем на встроенный адрес сервера. Лишний /api/health в адресе просто отрезаем.
-        if (!storedUrl.isNullOrBlank()) {
-            if (SyncConfig.defaultServerURL.isNotEmpty() && isLoopbackUrl(storedUrl)) {
-                savedUrl = SyncConfig.defaultServerURL
-                prefs.edit().putString(KEY_SERVER, savedUrl).apply()
-            } else {
-                val normalizedStored = normalizeServerUrl(storedUrl)
-                if (normalizedStored.isNotEmpty() && normalizedStored != storedUrl) {
-                    savedUrl = normalizedStored
-                    prefs.edit().putString(KEY_SERVER, savedUrl).apply()
-                }
-            }
+        val savedUrl = if (builtInUrl.isNotEmpty()) builtInUrl else normalizeServerUrl(storedUrl ?: "")
+        if (builtInUrl.isNotEmpty() && storedUrl != builtInUrl) {
+            prefs.edit().putString(KEY_SERVER, builtInUrl).apply()
         }
         val user = prefs.getString(KEY_USER, null)?.let { raw ->
             runCatching { parseUser(JSONObject(raw)) }.getOrNull()
@@ -108,11 +100,6 @@ object AccountSync {
             user = user,
             lastSyncAt = prefs.getLong(KEY_LAST_SYNC, 0L)
         )
-    }
-
-    private fun isLoopbackUrl(raw: String): Boolean {
-        val host = android.net.Uri.parse(normalizeServerUrl(raw)).host?.lowercase() ?: return false
-        return host == "localhost" || host == "0.0.0.0" || host == "::1" || host.startsWith("127.")
     }
 
     private fun normalizeServerUrl(raw: String): String {
@@ -150,7 +137,7 @@ object AccountSync {
     private fun execute(method: String, path: String, body: JSONObject? = null, auth: Boolean = false): JSONObject {
         val base = normalizeServerUrl(_state.value.serverUrl)
         if (base.isEmpty()) {
-            throw ApiException("no_server", "Укажите адрес сервера синхронизации (например, http://192.168.1.50:8080)")
+            throw ApiException("no_server", "Адрес сервера не настроен в приложении. Переустановите приложение.")
         }
         val builder = Request.Builder().url(base + path).header("Accept", "application/json")
         val jsonType = "application/json; charset=utf-8".toMediaType()
@@ -168,7 +155,7 @@ object AccountSync {
         } catch (e: IOException) {
             throw ApiException(
                 "network",
-                "Нет связи с сервером ($base). Проверьте, что сервер запущен и адрес указан верно."
+                "Нет связи с сервером ($base). Проверьте, что ноутбук включён, сервер запущен и есть интернет."
             )
         }
         response.use { resp ->

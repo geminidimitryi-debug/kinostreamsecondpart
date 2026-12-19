@@ -7,11 +7,10 @@ import Combine
 enum SyncConfig {
     /// Адрес сервера синхронизации KinoStream (ноутбук с запущенным `server/server.py`).
     ///
-    /// Сюда можно вписать адрес по умолчанию, например: "http://192.168.1.50:8080"
-    /// (подробная инструкция — в файле `server/README.md`).
-    /// Адрес также можно менять прямо в приложении: Настройки → Аккаунт и синхронизация.
-    /// Если оставить пустую строку, приложение попросит ввести адрес сервера.
-    static let defaultServerURL = "http://192.168.0.19:8080"
+    /// Встроен в приложение: поле ввода адреса в настройках убрано, приложение всегда
+    /// подключается по этому адресу. Публичный HTTPS-адрес через Tailscale Funnel
+    /// работает из любой сети (нужны включённый ноутбук, сервер и Tailscale Funnel).
+    static let defaultServerURL = "https://desktop-goem5ab.tail20214e.ts.net"
 
     /// Данные почты Яндекс НЕ хранятся в приложении — они вписываются в `server/config.json`
     /// на ноутбуке (поля `smtp.username` и `smtp.password`).
@@ -121,21 +120,18 @@ final class AccountSync: ObservableObject {
     var isLoggedIn: Bool { token != nil }
 
     private init() {
-        var initialURL = defaults.string(forKey: Keys.serverURL) ?? SyncConfig.defaultServerURL
-        // Сохранённый «петлевой» адрес (127.x / localhost) с iPhone не работает —
-        // заменяем на встроенный адрес сервера. Лишний /api/health в адресе просто отрезаем.
-        var needsSaveURL = false
-        if !initialURL.isEmpty && !SyncConfig.defaultServerURL.isEmpty && Self.isLoopbackURL(initialURL) {
-            initialURL = SyncConfig.defaultServerURL
-            needsSaveURL = true
-        } else {
-            let normalizedStored = Self.normalizeServerURL(initialURL)
-            if !normalizedStored.isEmpty && normalizedStored != initialURL {
-                initialURL = normalizedStored
-                needsSaveURL = true
+        // Адрес сервера встроен в приложение (поле ввода в настройках убрано):
+        // всегда используем встроенный адрес и заменяем сохранённый старый/локальный.
+        let builtInURL = Self.normalizeServerURL(SyncConfig.defaultServerURL)
+        let storedURL = defaults.string(forKey: Keys.serverURL) ?? ""
+        if !builtInURL.isEmpty {
+            serverURL = builtInURL
+            if storedURL != builtInURL {
+                defaults.set(builtInURL, forKey: Keys.serverURL)
             }
+        } else {
+            serverURL = Self.normalizeServerURL(storedURL)
         }
-        serverURL = Self.normalizeServerURL(initialURL)
         token = defaults.string(forKey: Keys.token)
         if let data = defaults.data(forKey: Keys.user),
            let decoded = try? JSONDecoder().decode(SyncUser.self, from: data) {
@@ -148,12 +144,6 @@ final class AccountSync: ObservableObject {
            let decoded = try? JSONDecoder().decode([String: Int64].self, from: data) {
             pendingDeletions = decoded
         }
-        if let saved = defaults.string(forKey: Keys.serverURL), !saved.isEmpty {
-            serverURL = Self.normalizeServerURL(saved)
-        }
-        if needsSaveURL {
-            defaults.set(serverURL, forKey: Keys.serverURL)
-        }
     }
 
     // MARK: Настройки сервера
@@ -164,11 +154,6 @@ final class AccountSync: ObservableObject {
             serverURL = normalized
         }
         defaults.set(normalized, forKey: Keys.serverURL)
-    }
-
-    static func isLoopbackURL(_ raw: String) -> Bool {
-        guard let host = URLComponents(string: normalizeServerURL(raw))?.host?.lowercased() else { return false }
-        return host == "localhost" || host == "0.0.0.0" || host == "::1" || host.hasPrefix("127.")
     }
 
     static func normalizeServerURL(_ raw: String) -> String {
@@ -185,13 +170,15 @@ final class AccountSync: ObservableObject {
     }
 
     private var baseURL: String {
-        Self.normalizeServerURL(defaults.string(forKey: Keys.serverURL) ?? serverURL)
+        let builtIn = Self.normalizeServerURL(SyncConfig.defaultServerURL)
+        if !builtIn.isEmpty { return builtIn }
+        return Self.normalizeServerURL(defaults.string(forKey: Keys.serverURL) ?? serverURL)
     }
 
     private func requireBaseURL() throws -> String {
         let url = baseURL
         if url.isEmpty {
-            throw SyncServerError(code: "no_server", message: "Укажите адрес сервера синхронизации (например, http://192.168.1.50:8080)", statusCode: 0)
+            throw SyncServerError(code: "no_server", message: "Адрес сервера не настроен в приложении. Переустановите приложение.", statusCode: 0)
         }
         return url
     }
@@ -229,7 +216,7 @@ final class AccountSync: ObservableObject {
         do {
             (data, response) = try await URLSession.shared.data(for: req)
         } catch {
-            throw SyncServerError(code: "network", message: "Нет связи с сервером (\(base)). Проверьте, что сервер запущен и адрес указан верно.", statusCode: 0)
+            throw SyncServerError(code: "network", message: "Нет связи с сервером (\(base)). Проверьте, что ноутбук включён, сервер запущен и есть интернет.", statusCode: 0)
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if !(200...299).contains(status) {
