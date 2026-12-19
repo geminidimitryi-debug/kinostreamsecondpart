@@ -121,8 +121,21 @@ final class AccountSync: ObservableObject {
     var isLoggedIn: Bool { token != nil }
 
     private init() {
-        let storedURL = defaults.string(forKey: Keys.serverURL) ?? SyncConfig.defaultServerURL
-        serverURL = Self.normalizeServerURL(storedURL)
+        var initialURL = defaults.string(forKey: Keys.serverURL) ?? SyncConfig.defaultServerURL
+        // Сохранённый «петлевой» адрес (127.x / localhost) с iPhone не работает —
+        // заменяем на встроенный адрес сервера. Лишний /api/health в адресе просто отрезаем.
+        var needsSaveURL = false
+        if !initialURL.isEmpty && !SyncConfig.defaultServerURL.isEmpty && Self.isLoopbackURL(initialURL) {
+            initialURL = SyncConfig.defaultServerURL
+            needsSaveURL = true
+        } else {
+            let normalizedStored = Self.normalizeServerURL(initialURL)
+            if !normalizedStored.isEmpty && normalizedStored != initialURL {
+                initialURL = normalizedStored
+                needsSaveURL = true
+            }
+        }
+        serverURL = Self.normalizeServerURL(initialURL)
         token = defaults.string(forKey: Keys.token)
         if let data = defaults.data(forKey: Keys.user),
            let decoded = try? JSONDecoder().decode(SyncUser.self, from: data) {
@@ -137,6 +150,8 @@ final class AccountSync: ObservableObject {
         }
         if let saved = defaults.string(forKey: Keys.serverURL), !saved.isEmpty {
             serverURL = Self.normalizeServerURL(saved)
+        }
+        if needsSaveURL {
             defaults.set(serverURL, forKey: Keys.serverURL)
         }
     }
@@ -151,8 +166,17 @@ final class AccountSync: ObservableObject {
         defaults.set(normalized, forKey: Keys.serverURL)
     }
 
+    static func isLoopbackURL(_ raw: String) -> Bool {
+        guard let host = URLComponents(string: normalizeServerURL(raw))?.host?.lowercased() else { return false }
+        return host == "localhost" || host == "0.0.0.0" || host == "::1" || host.hasPrefix("127.")
+    }
+
     static func normalizeServerURL(_ raw: String) -> String {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Если вставили полный адрес проверки вида http://IP:8080/api/health — оставляем адрес сервера.
+        if let range = value.range(of: "/api/health", options: [.caseInsensitive]) {
+            value = String(value[..<range.lowerBound])
+        }
         while value.hasSuffix("/") { value.removeLast() }
         if !value.isEmpty && !value.lowercased().hasPrefix("http://") && !value.lowercased().hasPrefix("https://") {
             value = "http://" + value

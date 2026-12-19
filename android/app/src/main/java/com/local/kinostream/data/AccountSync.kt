@@ -83,7 +83,22 @@ object AccountSync {
     fun init(context: Context) {
         if (::prefs.isInitialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val savedUrl = prefs.getString(KEY_SERVER, null) ?: SyncConfig.defaultServerURL
+        val storedUrl = prefs.getString(KEY_SERVER, null)
+        var savedUrl = storedUrl ?: SyncConfig.defaultServerURL
+        // Сохранённый «петлевой» адрес (127.x / localhost) с телефона/ТВ не работает —
+        // заменяем на встроенный адрес сервера. Лишний /api/health в адресе просто отрезаем.
+        if (!storedUrl.isNullOrBlank()) {
+            if (SyncConfig.defaultServerURL.isNotEmpty() && isLoopbackUrl(storedUrl)) {
+                savedUrl = SyncConfig.defaultServerURL
+                prefs.edit().putString(KEY_SERVER, savedUrl).apply()
+            } else {
+                val normalizedStored = normalizeServerUrl(storedUrl)
+                if (normalizedStored.isNotEmpty() && normalizedStored != storedUrl) {
+                    savedUrl = normalizedStored
+                    prefs.edit().putString(KEY_SERVER, savedUrl).apply()
+                }
+            }
+        }
         val user = prefs.getString(KEY_USER, null)?.let { raw ->
             runCatching { parseUser(JSONObject(raw)) }.getOrNull()
         }
@@ -95,8 +110,17 @@ object AccountSync {
         )
     }
 
+    private fun isLoopbackUrl(raw: String): Boolean {
+        val host = android.net.Uri.parse(normalizeServerUrl(raw)).host?.lowercase() ?: return false
+        return host == "localhost" || host == "0.0.0.0" || host == "::1" || host.startsWith("127.")
+    }
+
     private fun normalizeServerUrl(raw: String): String {
-        var value = raw.trim().trimEnd('/')
+        var value = raw.trim()
+        // Если вставили полный адрес проверки вида http://IP:8080/api/health — оставляем адрес сервера.
+        val apiIdx = value.lowercase().indexOf("/api/health")
+        if (apiIdx >= 0) value = value.substring(0, apiIdx)
+        value = value.trimEnd('/')
         if (value.isNotEmpty() &&
             !value.lowercase().startsWith("http://") &&
             !value.lowercase().startsWith("https://")

@@ -17,9 +17,21 @@
 
   function normalizeServerUrl(raw) {
     let value = String(raw == null ? '' : raw).trim();
+    // Если вставили полный адрес проверки вида http://IP:8080/api/health — оставляем адрес сервера.
+    const apiIdx = value.toLowerCase().indexOf('/api/health');
+    if (apiIdx >= 0) value = value.slice(0, apiIdx);
     while (value.charAt(value.length - 1) === '/') value = value.slice(0, -1);
     if (value && !/^https?:\/\//i.test(value)) value = 'http://' + value;
     return value;
+  }
+
+  function isLoopbackUrl(raw) {
+    try {
+      const host = new URL(normalizeServerUrl(raw)).hostname.toLowerCase();
+      return host === 'localhost' || host === '0.0.0.0' || host === '::1' || host.indexOf('127.') === 0;
+    } catch (_e) {
+      return false;
+    }
   }
 
   function readJson(key, fallback) {
@@ -59,6 +71,18 @@
 
   let initialServer = localStorage.getItem(KEYS.server);
   if (initialServer === null) initialServer = CFG.SYNC_DEFAULT_SERVER_URL || '';
+  // Сохранённый «петлевой» адрес (127.x / localhost) не работает с других устройств —
+  // заменяем его на встроенный адрес сервера по умолчанию. Лишний /api/health в адресе отрезаем.
+  if (initialServer && CFG.SYNC_DEFAULT_SERVER_URL && isLoopbackUrl(initialServer)) {
+    initialServer = CFG.SYNC_DEFAULT_SERVER_URL;
+    try { localStorage.setItem(KEYS.server, initialServer); } catch (_e) { /* хранилище недоступно */ }
+  } else if (initialServer) {
+    const normalizedStored = normalizeServerUrl(initialServer);
+    if (normalizedStored && normalizedStored !== initialServer) {
+      initialServer = normalizedStored;
+      try { localStorage.setItem(KEYS.server, initialServer); } catch (_e) { /* хранилище недоступно */ }
+    }
+  }
 
   const state = {
     serverUrl: normalizeServerUrl(initialServer),

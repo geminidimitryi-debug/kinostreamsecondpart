@@ -852,7 +852,7 @@ def main() -> None:
             flush=True,
         )
         raise SystemExit(1)
-    print(f"[KinoStream] Сервер запущен на этом компьютере: http://127.0.0.1:{port}/api/health", flush=True)
+    print("[KinoStream] Сервер запущен.", flush=True)
     if host in ("0.0.0.0", "::", ""):
         ips = detect_local_ips()
         if ips:
@@ -861,6 +861,8 @@ def main() -> None:
                 print(f"           http://{ip}:{port}", flush=True)
         else:
             print("[KinoStream] Не удалось определить IP автоматически. Введите в командной строке ipconfig и возьмите IPv4-адрес.", flush=True)
+    else:
+        print(f"[KinoStream] Адрес сервера: http://{host}:{port}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
