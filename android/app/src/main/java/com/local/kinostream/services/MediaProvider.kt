@@ -1244,7 +1244,8 @@ private object BuiltInSeriesCatalog {
         make("s232", 77164, "Симпсоны", "The Simpsons", "1989", 8.4, "мультфильм, комедия", "Семейство Симпсонов — папаша Гомер, мама Мардж, дочери Лиза и маленькая Мэгги, и несносный подросток Барт — проживают в среднестатистическом городке Спрингфилд.", listOf(13, 22, 24, 22, 22, 25, 25, 25, 25, 23, 22, 21, 22, 22, 22, 21, 22, 22, 20, 21, 23, 22, 22, 22, 22, 22, 22, 22, 21, 23, 22, 22, 22, 23, 18, 21, 18, 11)),
         make("s233", 79920, "Футурама", "Futurama", "1999", 8.2, "мультфильм, фантастика, комедия", "По нелепой случайности Фрай попадает в будущее — в 3000 год, где его ждут верные друзья в лице безумного робота Бендера и одноглазой Лилы.", listOf(13, 19, 22, 18, 4, 26, 27, 10, 10, 10, 10)),
         make("s234", 161252, "Южный Парк", "South Park", "1997", 8.2, "мультфильм, комедия", "Приключения четырёх мальчиков и их друзей, живущих в маленьком городке Южный Парк, штат Колорадо.", listOf(13, 18, 17, 17, 14, 17, 15, 14, 14, 14, 14, 14, 14, 14, 14, 14, 10, 10, 10, 10, 10, 10, 10, 4, 8, 9, 5, 5, 6)),
-        make("s235", 161101, "Гриффины", "Family Guy", "1999", 7.7, "мультфильм, комедия", "Типичная американская семья, члены которой способны разбить все возможные стереотипы. А говорящая собака с сигаретой и сухим мартини... А грудной малыш, мечтающий поработить весь мир... Разве это отклонение? Это катарсис в каждом эпизоде!", listOf(7, 21, 22, 27, 19, 13, 16, 21, 18, 23, 22, 21, 18, 20, 20, 20, 20, 20, 20, 20, 20, 16, 21, 17))
+        make("s235", 161101, "Гриффины", "Family Guy", "1999", 7.7, "мультфильм, комедия", "Типичная американская семья, члены которой способны разбить все возможные стереотипы. А говорящая собака с сигаретой и сухим мартини... А грудной малыш, мечтающий поработить весь мир... Разве это отклонение? Это катарсис в каждом эпизоде!", listOf(7, 21, 22, 27, 19, 13, 16, 21, 18, 23, 22, 21, 18, 20, 20, 20, 20, 20, 20, 20, 20, 16, 21, 17)),
+        make("s236", 6058297, "Декстер: Воскрешение", "Dexter: Resurrection", "2025", 8.5, "драма, криминал, детектив", "Чудом избежавший смерти Декстер Морган отчаянно хочет сблизиться с сыном Гаррисоном, но боится ему навредить, ведь на мужчину ведет охоту бывший сослуживец. А в городе тем временем появляется опасный враг: миллиардер-психопат, манипулирующий людьми, и его телохранительница. Дорога к семейному счастью для Декстера рискует вновь стать кровавой.", listOf(10, 9))
     )
 
     private val russianSeries: List<MediaSearchResult> = listOf(
@@ -1387,7 +1388,7 @@ private object BuiltInSeriesCatalog {
 private object BuiltInAnimeCatalog {
     val episodeCounts = mutableMapOf<String, Int>()
     val extraCuratedItems: List<MediaSearchResult> get() = allAnime.filter {
-        it.normalizedKey in setOf("builtin_a17", "builtin_a18", "builtin_a19", "builtin_a20", "builtin_a21")
+        it.normalizedKey in setOf("builtin_a17", "builtin_a18", "builtin_a19", "builtin_a20", "builtin_a21", "builtin_a43")
     }
     val deathNoteItem: MediaSearchResult get() = allAnime.first { it.normalizedKey == "builtin_a17" }
 
@@ -1429,7 +1430,8 @@ private object BuiltInAnimeCatalog {
         make("a39", 13601, "Психопаспорт", "Psycho-Pass", "2012", 7.9, "аниме, фантастика, триллер", "Япония, XXII век. С целью предотвращения преступлений была разработана система Sibyl. Это позволило объективно определять уровень угрозы у каждого гражданина путем проверки его психического состояния на наличие признаков преступного умысла.", 22, "https://anilibria.top/storage/releases/posters/9527/rtnBjQktOOq6QTwssNQ2DUi6g4mEujuy.jpg"),
         make("a40", 33, "Берсерк", "Berserk", "1997", 8.6, "аниме, экшен, фэнтези", "Через предательство и кровь к власти пришел новый король. Его демоны-подручные чинят несправедливости до тех пор, пока в город однажды ночью не приходит тяжело вооруженный воин.", 25, "https://kinopoiskapiunofficial.tech/images/posters/kp/257376.jpg"),
         make("a41", 39486, "Семь смертных грехов", "Nanatsu no Taizai", "2014", 6.8, "аниме, экшен, фэнтези", "Маленький городок в Калифорнии. Его основали предки Харпер Грейс – «звезды» небольшой группы одноклассников. Какие только страсти не разгораются среди них за несколько месяцев до окончания школы!", 24, "https://kinopoiskapiunofficial.tech/images/posters/kp/567420.jpg"),
-        make("a42", 11757, "Мастера меча онлайн", "Sword Art Online", "2012", 7.9, "аниме, фантастика, экшен", "Опытному геймеру Кирито повезло поучаствовать в бета-тестировании самой ожидаемой компьютерной игры нового поколения - Sword Art Online.", 25, "https://anilibria.top/storage/releases/posters/4857/3nbHHeAvOFsPJu67L8CuAEmSCKCHiEnh.jpg")
+        make("a42", 11757, "Мастера меча онлайн", "Sword Art Online", "2012", 7.9, "аниме, фантастика, экшен", "Опытному геймеру Кирито повезло поучаствовать в бета-тестировании самой ожидаемой компьютерной игры нового поколения - Sword Art Online.", 25, "https://anilibria.top/storage/releases/posters/4857/3nbHHeAvOFsPJu67L8CuAEmSCKCHiEnh.jpg"),
+        make("a43", 397243, "Человек-бензопила. Фильм: История Резе", "Chainsaw Man Movie: Reze-hen", "2025", 8.3, "аниме, экшен, фэнтези, романтика", "Сходив на свидание с Макимой, Дэндзи решает, что отныне его сердце будет принадлежать только ей. Но парень попадает под дождь и прячется в телефонной будке, где укрывается и милая девушка Резе. Она улыбается и приглашает Дэндзи в кафе, где сама работает, а тот, не в силах сопротивляться, начинает заходить туда каждый день и всё больше влюбляется в новую знакомую.", 1, "https://kinopoiskapiunofficial.tech/images/posters/kp/5430477.jpg")
     )
 
     fun shelves(): List<MediaShelf> = listOf(
@@ -2203,5 +2205,88 @@ private object SearchQueryHelper {
             titleNorm.contains(t) || origNorm.contains(t) ||
                 titleCompact.contains(tCompact) || origCompact.contains(tCompact)
         }
+    }
+}
+
+// Связанные тайтлы (франшизы и циклы): ручные группы + авто по префиксу названия.
+object RelatedTitles {
+    private val separators = listOf(":", " - ", " — ", " – ", ". ", " (")
+    private val manualGroups: List<List<String>> = listOf(
+        listOf("builtin_s3", "builtin_s216", "builtin_s217", "builtin_s236"),
+        listOf("builtin_a19", "builtin_a43"),
+        listOf("builtin_m43", "builtin_m44", "builtin_m45", "builtin_m46", "builtin_m47", "builtin_m48", "builtin_m49", "builtin_m50"),
+        listOf("builtin_m51", "builtin_m52", "builtin_m53", "builtin_m54", "builtin_m55", "builtin_m56", "builtin_m57", "builtin_m58", "builtin_m59", "builtin_m60", "builtin_m61"),
+        listOf("builtin_m65", "builtin_m66", "builtin_m67", "builtin_m68", "builtin_m69", "builtin_m70"),
+        listOf("builtin_m26", "builtin_m208", "builtin_m209", "builtin_m210"),
+        listOf("builtin_m85", "builtin_m86", "builtin_m87", "builtin_m88", "builtin_m89", "builtin_m90", "builtin_m91", "builtin_m92", "builtin_m93", "builtin_m94"),
+        listOf("builtin_m244", "builtin_m277", "builtin_m278"),
+        listOf("builtin_m175", "builtin_m176", "builtin_m177", "builtin_m178", "builtin_m179"),
+        listOf("builtin_m167", "builtin_m168", "builtin_m169", "builtin_m170", "builtin_m171", "builtin_m172", "builtin_m173", "builtin_m174"),
+        listOf("builtin_m79", "builtin_m80", "builtin_m81", "builtin_m82", "builtin_m83", "builtin_m84"),
+        listOf("builtin_m17", "builtin_m156", "builtin_m157"),
+        listOf("builtin_m158", "builtin_m159", "builtin_m160", "builtin_m161"),
+        listOf("builtin_m200", "builtin_m201", "builtin_m202", "builtin_m203", "builtin_m204", "builtin_m205", "builtin_m206", "builtin_m207"),
+        listOf("builtin_m193", "builtin_m194", "builtin_m195", "builtin_m196", "builtin_m197", "builtin_m198", "builtin_m199"),
+        listOf("builtin_m74", "builtin_m75", "builtin_m76", "builtin_m77", "builtin_m78"),
+        listOf("builtin_m263", "builtin_m274")
+    )
+
+    private val allItems: List<MediaSearchResult> =
+        BuiltInMoviesCatalog.allMovies + BuiltInSeriesCatalog.allSeries + BuiltInAnimeCatalog.allAnime
+
+    private val byKey: Map<String, MediaSearchResult> = allItems.associateBy { it.normalizedKey }
+
+    private fun normalize(value: String): String =
+        value.lowercase().replace('ё', 'е').replace(Regex("\\s+"), " ").trim()
+
+    private fun titlePrefix(title: String): Pair<String, Boolean> {
+        val t = normalize(title)
+        var cut = -1
+        for (sep in separators) {
+            val pos = t.indexOf(sep)
+            if (pos > 0 && (cut < 0 || pos < cut)) cut = pos
+        }
+        if (cut < 0) return t to false
+        val prefix = t.substring(0, cut).trimEnd(' ', '.', '-', '—', '–').trim()
+        return prefix to true
+    }
+
+    fun relatedTo(item: MediaSearchResult): List<MediaSearchResult> {
+        val key = item.normalizedKey
+        // Тайтл из внешнего источника/истории может совпадать со встроенным — используем его как «себя».
+        val self = byKey[key] ?: allItems.firstOrNull {
+            normalize(it.title) == normalize(item.title) && (item.year.isBlank() || it.year == item.year)
+        }
+        val selfKey = self?.normalizedKey ?: key
+        val selfTitle = self?.title ?: item.title
+        val itemTitleNorm = normalize(item.title)
+        val itemYear = item.year
+        val found = LinkedHashMap<String, MediaSearchResult>()
+        for (group in manualGroups) {
+            if (selfKey !in group) continue
+            for (otherKey in group) {
+                if (otherKey != selfKey) {
+                    byKey[otherKey]?.let { found[it.normalizedKey] = it }
+                }
+            }
+        }
+        val (prefix, hasSub) = titlePrefix(selfTitle)
+        if (prefix.length >= 4) {
+            for (other in allItems) {
+                if (other.normalizedKey == selfKey || found.containsKey(other.normalizedKey)) continue
+                if (normalize(other.title) == itemTitleNorm && (itemYear.isBlank() || other.year == itemYear)) continue
+                val (op, ohs) = titlePrefix(other.title)
+                if (op.isEmpty() || op != prefix) continue
+                if (hasSub) {
+                    if (ohs || normalize(other.title) == prefix) found[other.normalizedKey] = other
+                } else if (ohs) {
+                    found[other.normalizedKey] = other
+                }
+            }
+        }
+        return found.values.sortedWith(
+            compareBy<MediaSearchResult> { it.year.toIntOrNull() ?: 0 }
+                .thenBy { it.title.lowercase() }
+        )
     }
 }

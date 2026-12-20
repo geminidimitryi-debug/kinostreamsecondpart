@@ -10,10 +10,23 @@ struct HomeView: View {
     @Query(sort: \WatchHistoryItem.lastWatchedAt, order: .reverse)
     private var rawHistory: [WatchHistoryItem]
 
-    /// Показываем по одной (самой свежей) записи на каждый сериал или фильм
+    /// Показываем по одной (самой свежей) записи на каждый сериал или фильм.
+    /// Дубли из разных источников (KP/TVMaze/встроенный каталог) склеиваем по названию и году.
     private var uniqueHistory: [WatchHistoryItem] {
-        var seen = Set<String>()
-        return rawHistory.filter { seen.insert($0.normalizedMediaKey).inserted }
+        var seenKeys = Set<String>()
+        var seenTitles = Set<String>()
+        return rawHistory.filter { item in
+            guard seenKeys.insert(item.normalizedMediaKey).inserted else { return false }
+            let title = item.title.lowercased().replacingOccurrences(of: "ё", with: "е")
+                .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            let year = item.year.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty {
+                let identity = "\(title)|\(year)"
+                if seenTitles.contains(identity) { return false }
+                seenTitles.insert(identity)
+            }
+            return true
+        }
     }
 
     private var currentShelves: [MediaShelf] {

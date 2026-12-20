@@ -27,6 +27,10 @@ struct MediaDetailView: View {
             ?? selectedVoiceover?.seasons.first
     }
 
+    private var relatedTitles: [MediaSearchResult] {
+        RelatedTitles.related(to: media)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -46,6 +50,8 @@ struct MediaDetailView: View {
 
                     if media.isSeries, let voiceover = selectedVoiceover {
                         seasonsAndEpisodesSection(voiceover: voiceover)
+                    } else if !relatedTitles.isEmpty {
+                        relatedSection
                     }
                 }
                 .padding(.horizontal, 16)
@@ -171,6 +177,7 @@ struct MediaDetailView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    relatedChipViews
                 }
             }
 
@@ -259,6 +266,44 @@ struct MediaDetailView: View {
         } else {
             text.kpGlass(in: Capsule())
         }
+    }
+
+    private var relatedSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Связанные тайтлы")
+                .font(.caption.bold())
+                .foregroundStyle(KPTheme.textSecondary)
+                .textCase(.uppercase)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    relatedChipViews
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var relatedChipViews: some View {
+        ForEach(relatedTitles) { related in
+            NavigationLink {
+                MediaDetailView(media: related)
+            } label: {
+                relatedChipLabel(related)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func relatedChipLabel(_ item: MediaSearchResult) -> some View {
+        let yearSuffix = (item.year.isEmpty || item.year == "—") ? "" : " · \(item.year)"
+        return Text("\(item.title)\(yearSuffix)")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(KPTheme.accentOrangeLight)
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .kpGlass(in: Capsule())
     }
 
     private func loadVoiceovers() async {

@@ -78,19 +78,22 @@
     return 0;
   }
 
-  function cardHtml(item, wide) {
+  function cardHtml(item, wide, progressOverride, historyKey) {
     const metaParts = [];
     if (item.year && item.year !== '—') metaParts.push(item.year);
     if (item.genre) metaParts.push(String(item.genre).split(',')[0].trim());
-    if (item.isSeries && item.isAnime) metaParts.push('аниме');
+    if (item.isSeries && item.isAnime && !/аниме/i.test(String(item.genre || ''))) metaParts.push('аниме');
     let progress = 0;
-    if (item.isSeries) {
+    if (progressOverride !== undefined && progressOverride !== null) {
+      progress = progressOverride;
+    } else if (item.isSeries) {
       const latest = S.getLatestForMedia(item.normalizedKey);
       progress = progressPercentOf(latest);
     } else {
       progress = progressPercentOf(S.getHistoryItem(item.normalizedKey));
     }
-    return '<div class="card-item' + (wide ? ' wide' : '') + '" data-key="' + esc(item.normalizedKey) + '" tabindex="0">' +
+    return '<div class="card-item' + (wide ? ' wide' : '') + '" data-key="' + esc(item.normalizedKey) + '"' +
+      (historyKey ? ' data-history-key="' + esc(historyKey) + '"' : '') + ' tabindex="0">' +
       posterHtml(item, progress) +
       '<div class="card-title">' + esc(item.title) + '</div>' +
       '<div class="card-meta">' + esc(metaParts.join(' • ')) + '</div>' +
@@ -156,12 +159,28 @@
 
   function getUniqueHistory() {
     const seen = new Set();
+    const seenTitles = new Set();
     return S.getHistory().filter(function (h) {
       const k = h.normalizedMediaKey || h.contentKey;
       if (!k || seen.has(k)) return false;
       seen.add(k);
+      const t = String(h.title || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+      const y = String(h.year || '').trim();
+      if (t) {
+        const id = t + '|' + y;
+        if (seenTitles.has(id)) return false;
+        seenTitles.add(id);
+      }
       return true;
     });
+  }
+
+  function heroPosterHtml(item) {
+    const src = item.posterURL || item.backdropURL || '';
+    return '<div class="hero-poster">' +
+      '<span class="poster-fallback">' + esc(firstLetter(item.title)) + '</span>' +
+      (src ? '<img src="' + esc(src) + '" alt="" referrerpolicy="no-referrer" onerror="this.remove()">' : '') +
+      '</div>';
   }
 
   function renderHomeHero(uniqueHist, shelves) {
@@ -169,14 +188,16 @@
     if (!el) return;
     const latest = uniqueHist[0];
     if (latest) {
-      const bg = latest.backdropURLString || latest.posterURLString || '';
+      const display = P.itemFromHistory(latest);
+      const bg = display.backdropURL || display.posterURL || latest.backdropURLString || latest.posterURLString || '';
       const pct = progressPercentOf(latest);
       const dur = Number(latest.totalDurationSeconds) || 0;
       const pos = Number(latest.lastPositionSeconds) || 0;
       const subParts = [];
-      if (latest.isSeries) subParts.push('Сезон ' + (Number(latest.season) || 1) + ', Серия ' + (Number(latest.episode) || 1));
-      if (latest.year && latest.year !== '—') subParts.push(latest.year);
-      if (latest.genre) subParts.push(String(latest.genre).split(',')[0].trim());
+      if (display.isSeries) subParts.push('Сезон ' + (Number(latest.season) || 1) + ', Серия ' + (Number(latest.episode) || 1));
+      if (display.year && display.year !== '—') subParts.push(display.year);
+      if (display.genre) subParts.push(String(display.genre).split(',')[0].trim());
+      if (Number(display.rating) > 0) subParts.push('★ ' + Number(display.rating).toFixed(1));
       const leftLabel = pos > 15 ? 'Остановились на ' + fmtTime(pos) : 'Недавно открыто';
       const rightLabel = dur > pos && pos > 0 ? 'Осталось ' + fmtTime(dur - pos) : (dur > 0 ? fmtTime(dur) : '');
       el.classList.remove('hidden');
@@ -184,23 +205,27 @@
         (bg ? '<div class="hero-bg"><img src="' + esc(bg) + '" alt="" referrerpolicy="no-referrer" onerror="this.remove()"></div>' : '') +
         '<div class="hero-vignette"></div>' +
         '<div class="hero-inner">' +
-          '<div class="hero-pill">Продолжить просмотр</div>' +
-          '<h1 class="hero-title">' + esc(latest.title || 'Без названия') + '</h1>' +
-          (subParts.length ? '<div class="hero-sub">' + esc(subParts.join(' • ')) + '</div>' : '') +
-          '<div class="hero-progress-wrap">' +
-            '<div class="hero-progress-meta"><span>' + esc(leftLabel) + '</span><span>' + esc(rightLabel) + '</span></div>' +
-            '<div class="hero-progress-bar"><span style="width:' + Math.max(pct, pos > 15 ? 3 : 0) + '%"></span></div>' +
+          '<div class="hero-copy">' +
+            '<div class="hero-pill">Продолжить просмотр</div>' +
+            '<h1 class="hero-title">' + esc(display.title || latest.title || 'Без названия') + '</h1>' +
+            (subParts.length ? '<div class="hero-sub">' + esc(subParts.join(' • ')) + '</div>' : '') +
+            (display.description ? '<p class="hero-desc">' + esc(display.description) + '</p>' : '') +
+            '<div class="hero-progress-wrap">' +
+              '<div class="hero-progress-meta"><span>' + esc(leftLabel) + '</span><span>' + esc(rightLabel) + '</span></div>' +
+              '<div class="hero-progress-bar"><span style="width:' + Math.max(pct, pos > 15 ? 3 : 0) + '%"></span></div>' +
+            '</div>' +
+            '<div class="hero-actions">' +
+              '<button class="btn primary" data-hero="resume" type="button">▶ Продолжить просмотр</button>' +
+              '<button class="btn glass" data-hero="detail" type="button">О тайтле</button>' +
+            '</div>' +
           '</div>' +
-          '<div class="hero-actions">' +
-            '<button class="btn primary" data-hero="resume" type="button">▶ Продолжить просмотр</button>' +
-            '<button class="btn glass" data-hero="detail" type="button">О тайтле</button>' +
-          '</div>' +
+          heroPosterHtml(display) +
         '</div>';
       el.querySelector('[data-hero="resume"]').addEventListener('click', function () {
         continueFromHistory(latest);
       });
       el.querySelector('[data-hero="detail"]').addEventListener('click', function () {
-        openDetail(P.getItem(latest.normalizedMediaKey) || P.itemFromHistory(latest));
+        openDetail(display);
       });
       return;
     }
@@ -221,14 +246,17 @@
       (bg ? '<div class="hero-bg"><img src="' + esc(bg) + '" alt="" referrerpolicy="no-referrer" onerror="this.remove()"></div>' : '') +
       '<div class="hero-vignette"></div>' +
       '<div class="hero-inner">' +
-        '<div class="hero-pill">Рекомендуем</div>' +
-        '<h1 class="hero-title">' + esc(firstItem.title) + '</h1>' +
-        (subParts.length ? '<div class="hero-sub">' + esc(subParts.join(' • ')) + '</div>' : '') +
-        (firstItem.description ? '<p class="hero-desc">' + esc(firstItem.description) + '</p>' : '') +
-        '<div class="hero-actions">' +
-          '<button class="btn primary" data-hero="play" type="button">▶ Смотреть</button>' +
-          '<button class="btn glass" data-hero="detail" type="button">Подробнее</button>' +
+        '<div class="hero-copy">' +
+          '<div class="hero-pill">Рекомендуем</div>' +
+          '<h1 class="hero-title">' + esc(firstItem.title) + '</h1>' +
+          (subParts.length ? '<div class="hero-sub">' + esc(subParts.join(' • ')) + '</div>' : '') +
+          (firstItem.description ? '<p class="hero-desc">' + esc(firstItem.description) + '</p>' : '') +
+          '<div class="hero-actions">' +
+            '<button class="btn primary" data-hero="play" type="button">▶ Смотреть</button>' +
+            '<button class="btn glass" data-hero="detail" type="button">Подробнее</button>' +
+          '</div>' +
         '</div>' +
+        heroPosterHtml(firstItem) +
       '</div>';
     el.querySelector('[data-hero="play"]').addEventListener('click', function () {
       playItem(firstItem, 1, 1, null);
@@ -250,8 +278,8 @@
     el.classList.remove('hidden');
     el.innerHTML = '<h2 class="shelf-title">Вы недавно смотрели</h2>' +
       '<div class="shelf-row">' + rest.map(function (h) {
-        const it = P.getItem(h.normalizedMediaKey) || P.itemFromHistory(h);
-        return cardHtml(it, true);
+        const it = P.itemFromHistory(h);
+        return cardHtml(it, true, progressPercentOf(h), h.normalizedMediaKey || h.contentKey);
       }).join('') + '</div>';
   }
 
@@ -275,6 +303,11 @@
   function onCardClick(event) {
     const card = event.target.closest('.card-item');
     if (!card) return;
+    const historyKey = card.dataset.historyKey;
+    if (historyKey) {
+      const h = S.getHistory().find(function (i) { return (i.normalizedMediaKey || i.contentKey) === historyKey; });
+      if (h) { openDetail(P.itemFromHistory(h)); return; }
+    }
     const item = P.getItem(card.dataset.key);
     if (item) openDetail(item);
   }
@@ -284,8 +317,7 @@
     const card = event.target.closest('.card-item');
     if (!card) return;
     event.preventDefault();
-    const item = P.getItem(card.dataset.key);
-    if (item) openDetail(item);
+    onCardClick(event);
   }
 
   // ---------------------------------------------------------------------------
@@ -445,13 +477,19 @@
     html += '</div>';
     html += '</div></div>';
 
+    const related = P.getRelated(item);
+    const relatedChipsHtml = related.map(function (r) {
+      return '<button class="season-chip related-chip" data-action="related" data-key="' + esc(r.normalizedKey) + '" type="button" title="' + esc(r.title) + '">' +
+        esc(r.title) + (r.year && r.year !== '—' ? ' · ' + esc(r.year) : '') + '</button>';
+    }).join('');
+
     if (item.isSeries) {
       html += '<div class="detail-episodes">';
-      if (plan.seasons.length > 1) {
-        html += '<div class="season-chips">' + plan.seasons.map(function (s) {
+      if (plan.seasons.length > 1 || related.length) {
+        html += '<div class="season-chips">' + (plan.seasons.length > 1 ? plan.seasons.map(function (s) {
           const active = Number(s.season) === Number(ui.detailSeason);
           return '<button class="season-chip' + (active ? ' active' : '') + '" data-action="season" data-season="' + s.season + '" type="button">Сезон ' + s.season + '</button>';
-        }).join('') + '</div>';
+        }).join('') : '') + relatedChipsHtml + '</div>';
       }
       const seasonObj = plan.seasons.find(function (s) { return Number(s.season) === Number(ui.detailSeason); }) || plan.seasons[0];
       const eps = seasonObj ? seasonObj.episodes : [];
@@ -475,6 +513,11 @@
       }).join('') + '</div>';
       if (!eps.length) html += '<div class="episodes-hint">Список серий пока недоступен.</div>';
       html += '</div>';
+    } else if (related.length) {
+      html += '<div class="detail-related">' +
+        '<div class="detail-related-title">Связанные тайтлы</div>' +
+        '<div class="season-chips">' + relatedChipsHtml + '</div>' +
+        '</div>';
     }
 
     $('detailSheet').innerHTML = html;
@@ -511,6 +554,9 @@
       const e = Number(btn.dataset.episode) || 1;
       closeDetail();
       playItem(item, s, e, plan);
+    } else if (action === 'related') {
+      const target = P.getItem(btn.dataset.key);
+      if (target) openDetail(target);
     }
   }
 
@@ -534,13 +580,14 @@
   }
 
   function libItemHtml(h) {
+    const display = P.itemFromHistory(h);
     const dur = Number(h.totalDurationSeconds) || 0;
     const pos = Number(h.lastPositionSeconds) || 0;
     const percent = progressPercentOf(h);
     const metaParts = [];
-    if (h.isSeries) metaParts.push('Сезон ' + (Number(h.season) || 1) + ' · Серия ' + (Number(h.episode) || 1));
-    if (h.year && h.year !== '—') metaParts.push(h.year);
-    if (h.genre) metaParts.push(String(h.genre).split(',')[0].trim());
+    if (display.isSeries) metaParts.push('Сезон ' + (Number(h.season) || 1) + ' · Серия ' + (Number(h.episode) || 1));
+    if (display.year && display.year !== '—') metaParts.push(display.year);
+    if (display.genre) metaParts.push(String(display.genre).split(',')[0].trim());
     let progText;
     if (pos > 15 && dur > 0) {
       progText = 'Просмотрено ' + Math.max(1, percent) + '% · остановились на ' + fmtTime(pos) + (dur > pos ? ' · осталось ' + fmtTime(dur - pos) : '');
@@ -551,12 +598,12 @@
     } else {
       progText = 'Начато недавно';
     }
-    const src = h.posterURLString || h.backdropURLString || '';
+    const src = display.posterURL || display.backdropURL || h.posterURLString || h.backdropURLString || '';
     return '<div class="lib-item" data-key="' + esc(h.contentKey) + '">' +
-      '<div class="lib-poster"><span class="poster-fallback">' + esc(firstLetter(h.title)) + '</span>' +
+      '<div class="lib-poster"><span class="poster-fallback">' + esc(firstLetter(display.title)) + '</span>' +
       (src ? '<img src="' + esc(src) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">' : '') + '</div>' +
       '<div class="lib-info">' +
-      '<div class="lib-title">' + esc(h.title) + '</div>' +
+      '<div class="lib-title">' + esc(display.title || h.title) + '</div>' +
       '<div class="lib-meta">' + esc(metaParts.join(' · ')) + '</div>' +
       ((pos > 15 || dur > 0) ? '<div class="lib-progress"><span style="width:' + percent + '%"></span></div>' : '') +
       '<div class="lib-progress-text">' + esc(progText) + '</div>' +

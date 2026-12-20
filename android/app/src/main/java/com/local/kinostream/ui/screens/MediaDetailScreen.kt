@@ -57,6 +57,7 @@ import com.local.kinostream.data.MediaSearchResult
 import com.local.kinostream.data.PlaybackRequest
 import com.local.kinostream.data.VoiceoverOption
 import com.local.kinostream.data.VoiceoverStreamOption
+import com.local.kinostream.services.RelatedTitles
 import com.local.kinostream.services.SearchAggregator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.BiasAlignment
@@ -71,7 +72,8 @@ import com.local.kinostream.ui.theme.tvFocusableItem
 fun MediaDetailScreen(
     media: MediaSearchResult,
     onBack: () -> Unit,
-    onStartPlayback: (PlaybackRequest) -> Unit
+    onStartPlayback: (PlaybackRequest) -> Unit,
+    onOpenRelated: (MediaSearchResult) -> Unit = {}
 ) {
     val allHistory by KinoDatabase.history.collectAsState()
     var voiceovers by remember(media.normalizedKey) { mutableStateOf<List<VoiceoverOption>>(emptyList()) }
@@ -86,6 +88,7 @@ fun MediaDetailScreen(
     val latestHistory = mediaHistory.firstOrNull()
     val currentSeason = selectedVoiceover?.seasons?.firstOrNull { it.id == selectedSeasonNumber }
         ?: selectedVoiceover?.seasons?.firstOrNull()
+    val relatedTitles = remember(media.normalizedKey) { RelatedTitles.relatedTo(media) }
 
     BackHandler(onBack = onBack)
 
@@ -442,6 +445,9 @@ fun MediaDetailScreen(
                                 )
                             }
                         }
+                        items(relatedTitles, key = { "related_${it.normalizedKey}" }) { related ->
+                            RelatedTitleChip(related) { onOpenRelated(related) }
+                        }
                     }
                 }
 
@@ -531,6 +537,31 @@ fun MediaDetailScreen(
                         }
                     }
                 }
+            } else if (relatedTitles.isNotEmpty()) {
+                item(key = "related") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Связанные тайтлы",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = KPTheme.textSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(relatedTitles, key = { it.normalizedKey }) { related ->
+                                RelatedTitleChip(related) { onOpenRelated(related) }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -555,5 +586,30 @@ fun MediaDetailScreen(
                 tint = Color.White
             )
         }
+    }
+}
+
+@Composable
+private fun RelatedTitleChip(item: MediaSearchResult, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .kpGlass(shape)
+            .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier)
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = if (item.year.isBlank() || item.year == "—") item.title else "${item.title} · ${item.year}",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = KPTheme.accentOrangeLight,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

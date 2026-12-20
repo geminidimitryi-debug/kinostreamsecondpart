@@ -10,9 +10,11 @@
 
   const catalog = window.KS_CATALOG || { movies: [], series: [], anime: [], shelves: { movies: [], series: [], anime: [] } };
   const byKey = new Map();
+  const allCatalogItems = [];
   [catalog.movies, catalog.series, catalog.anime].forEach(function (list) {
     (list || []).forEach(function (item) {
       byKey.set(item.normalizedKey, item);
+      allCatalogItems.push(item);
     });
   });
   // Результаты онлайн-поиска AniLibria тоже запоминаем, чтобы карточка из поиска открывалась по ключу.
@@ -28,6 +30,11 @@
 
   function norm(value) {
     return String(value == null ? '' : value).toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+  }
+
+  // Нормализация названия для сравнения: только буквы/цифры, без пунктуации.
+  function normTitle(value) {
+    return norm(value).replace(/[^0-9a-zа-я]+/g, ' ').trim();
   }
 
   function cleanStr(value) {
@@ -78,6 +85,108 @@
 
   function getItem(key) {
     return byKey.get(key) || remoteByKey.get(key) || null;
+  }
+
+  // Ищет тайтл встроенного каталога по названию/оригинальному названию и году.
+  // Нужно для записей истории с других устройств (например, tvmaze_78665 → «Декстер: Воскрешение»).
+  function findCatalogMatchByMeta(title, originalTitle, year, isSeries) {
+    const wanted = [normTitle(title), normTitle(originalTitle)].filter(Boolean);
+    if (!wanted.length) return null;
+    const y = String(year == null ? '' : year).trim();
+    const hasYear = !!y && y !== '—';
+    const wantSeries = typeof isSeries === 'boolean' ? isSeries : null;
+    let best = null;
+    let bestScore = 0;
+    allCatalogItems.forEach(function (item) {
+      const itemTitles = [normTitle(item.title), normTitle(item.originalTitle)].filter(Boolean);
+      let matched = false;
+      for (let i = 0; i < wanted.length; i++) {
+        if (itemTitles.indexOf(wanted[i]) >= 0) { matched = true; break; }
+      }
+      if (!matched) return;
+      const iy = String(item.year == null ? '' : item.year).trim();
+      let score = 10;
+      if (hasYear && iy && iy !== '—') {
+        if (y !== iy) return;
+        score += 5;
+      }
+      if (wantSeries !== null && !!item.isSeries === wantSeries) score += 3;
+      if (String(item.normalizedKey || '').indexOf('builtin_') === 0) score += 2;
+      if (score > bestScore) { bestScore = score; best = item; }
+    });
+    return best;
+  }
+
+  // ---------------------------------------------------------------------------
+  //  Связанные тайтлы (франшизы/циклы): ручные группы + авто по префиксу названия
+  // ---------------------------------------------------------------------------
+
+  const RELATED_SEPARATORS = [':', ' - ', ' — ', ' – ', '. ', ' ('];
+  const RELATED_MANUAL_GROUPS = [
+    ['builtin_s3', 'builtin_s216', 'builtin_s217', 'builtin_s236'],
+    ['builtin_a19', 'builtin_a43'],
+    ['builtin_m43', 'builtin_m44', 'builtin_m45', 'builtin_m46', 'builtin_m47', 'builtin_m48', 'builtin_m49', 'builtin_m50'],
+    ['builtin_m51', 'builtin_m52', 'builtin_m53', 'builtin_m54', 'builtin_m55', 'builtin_m56', 'builtin_m57', 'builtin_m58', 'builtin_m59', 'builtin_m60', 'builtin_m61'],
+    ['builtin_m65', 'builtin_m66', 'builtin_m67', 'builtin_m68', 'builtin_m69', 'builtin_m70'],
+    ['builtin_m26', 'builtin_m208', 'builtin_m209', 'builtin_m210'],
+    ['builtin_m85', 'builtin_m86', 'builtin_m87', 'builtin_m88', 'builtin_m89', 'builtin_m90', 'builtin_m91', 'builtin_m92', 'builtin_m93', 'builtin_m94'],
+    ['builtin_m244', 'builtin_m277', 'builtin_m278'],
+    ['builtin_m175', 'builtin_m176', 'builtin_m177', 'builtin_m178', 'builtin_m179'],
+    ['builtin_m167', 'builtin_m168', 'builtin_m169', 'builtin_m170', 'builtin_m171', 'builtin_m172', 'builtin_m173', 'builtin_m174'],
+    ['builtin_m79', 'builtin_m80', 'builtin_m81', 'builtin_m82', 'builtin_m83', 'builtin_m84'],
+    ['builtin_m17', 'builtin_m156', 'builtin_m157'],
+    ['builtin_m158', 'builtin_m159', 'builtin_m160', 'builtin_m161'],
+    ['builtin_m200', 'builtin_m201', 'builtin_m202', 'builtin_m203', 'builtin_m204', 'builtin_m205', 'builtin_m206', 'builtin_m207'],
+    ['builtin_m193', 'builtin_m194', 'builtin_m195', 'builtin_m196', 'builtin_m197', 'builtin_m198', 'builtin_m199'],
+    ['builtin_m74', 'builtin_m75', 'builtin_m76', 'builtin_m77', 'builtin_m78'],
+    ['builtin_m263', 'builtin_m274']
+  ];
+
+  function titlePrefix(title) {
+    const t = norm(title);
+    let cut = -1;
+    for (let i = 0; i < RELATED_SEPARATORS.length; i++) {
+      const pos = t.indexOf(RELATED_SEPARATORS[i]);
+      if (pos > 0 && (cut < 0 || pos < cut)) cut = pos;
+    }
+    if (cut < 0) return { prefix: t, hasSub: false };
+    return { prefix: t.slice(0, cut).replace(/[\s.\-—–]+$/g, '').trim(), hasSub: true };
+  }
+
+  function getRelated(item) {
+    if (!item) return [];
+    const key = item.normalizedKey;
+    // Для записи истории с чужим ключом (например, tvmaze_78665) берём её тайтл из каталога.
+    const self = byKey.get(key) || findCatalogMatchByMeta(item.title, item.originalTitle, item.year, typeof item.isSeries === 'boolean' ? item.isSeries : null);
+    const selfKey = self ? self.normalizedKey : key;
+    const selfTitle = self ? self.title : item.title;
+    const found = new Map();
+    RELATED_MANUAL_GROUPS.forEach(function (group) {
+      if (group.indexOf(selfKey) < 0) return;
+      group.forEach(function (k) {
+        const it = byKey.get(k);
+        if (it && it.normalizedKey !== selfKey) found.set(it.normalizedKey, it);
+      });
+    });
+    const base = titlePrefix(selfTitle);
+    if (base.prefix && base.prefix.length >= 4) {
+      allCatalogItems.forEach(function (other) {
+        if (other.normalizedKey === selfKey || found.has(other.normalizedKey)) return;
+        const op = titlePrefix(other.title);
+        if (!op.prefix || op.prefix !== base.prefix) return;
+        if (base.hasSub) {
+          if (op.hasSub || norm(other.title) === base.prefix) found.set(other.normalizedKey, other);
+        } else if (op.hasSub) {
+          found.set(other.normalizedKey, other);
+        }
+      });
+    }
+    return Array.from(found.values()).sort(function (a, b) {
+      const ya = parseInt(a.year, 10) || 0;
+      const yb = parseInt(b.year, 10) || 0;
+      if (ya !== yb) return ya - yb;
+      return String(a.title).localeCompare(String(b.title), 'ru');
+    });
   }
 
   function searchLocal(query) {
@@ -1752,13 +1861,19 @@
   }
 
   // Предмет из записи истории (например, пришедшей с другого устройства или после перезапуска).
+  // Если тайтл есть во встроенном каталоге (по ключу или по названию/году), берём оттуда
+  // постер, kpId и метаданные, но сохраняем ключ истории, чтобы не потерять прогресс.
   function itemFromHistory(h) {
-    const key = h.normalizedMediaKey || h.contentKey || '';
-    let kpId = null;
+    const rawKey = h.normalizedMediaKey || h.contentKey || '';
+    const key = rawKey.replace(/_s\d+_e\d+$/i, '');
+    const direct = byKey.get(rawKey) || byKey.get(key) || null;
+    const cat = direct || findCatalogMatchByMeta(h.title, h.originalTitle, h.year, typeof h.isSeries === 'boolean' ? h.isSeries : null);
+    let kpId = cat && cat.kpId ? Number(cat.kpId) : null;
     let m = /^kp_(\d+)$/.exec(key);
-    if (m) kpId = Number(m[1]);
+    if (!kpId && m) kpId = Number(m[1]);
     if (!kpId) kpId = extractKinopoiskIdFromPoster(h.posterURLString);
-    const isAnime = /^(anilibria_|shiki_|builtin_a)/.test(key) || /аниме/i.test(h.genre || '');
+    if (!kpId && cat && cat.posterURL) kpId = extractKinopoiskIdFromPoster(cat.posterURL);
+    const isAnime = /^(anilibria_|shiki_|builtin_a)/.test(key) || (cat ? !!cat.isAnime : false) || /аниме/i.test((cat && cat.genre) || h.genre || '');
     let aniLibriaId = null;
     m = /^anilibria_(\d+)$/.exec(key);
     if (m) aniLibriaId = Number(m[1]);
@@ -1767,18 +1882,21 @@
       normalizedKey: key,
       kpId: kpId,
       aniLibriaId: aniLibriaId,
-      providerName: h.providerName || '',
-      title: h.title || 'Без названия',
-      originalTitle: h.originalTitle || '',
-      year: h.year || '—',
-      rating: Number(h.rating) || 7.5,
-      genre: h.genre || '',
-      description: h.descriptionText || '',
-      isSeries: !!h.isSeries,
+      shikimoriId: cat ? cat.shikimoriId : undefined,
+      providerName: (cat && cat.providerName) || h.providerName || '',
+      title: (cat && cat.title) || h.title || 'Без названия',
+      originalTitle: (cat && cat.originalTitle) || h.originalTitle || '',
+      year: (cat && cat.year) || h.year || '—',
+      rating: Number((cat && cat.rating) || h.rating) || 7.5,
+      genre: (cat && cat.genre) || h.genre || '',
+      description: (cat && cat.description) || h.descriptionText || '',
+      isSeries: cat ? !!cat.isSeries : !!h.isSeries,
       isAnime: isAnime,
-      posterURL: h.posterURLString || null,
-      backdropURL: h.backdropURLString || null,
-      pageURL: ''
+      seasonCounts: cat ? cat.seasonCounts : undefined,
+      episodeCount: cat ? cat.episodeCount : undefined,
+      posterURL: (cat && (cat.posterURL || cat.backdropURL)) || h.posterURLString || null,
+      backdropURL: (cat && (cat.backdropURL || cat.posterURL)) || h.backdropURLString || null,
+      pageURL: (cat && cat.pageURL) || ''
     };
   }
 
@@ -1786,6 +1904,8 @@
     catalog: catalog,
     getShelves: getShelves,
     getItem: getItem,
+    getRelated: getRelated,
+    findCatalogMatchByMeta: findCatalogMatchByMeta,
     searchLocal: searchLocal,
     searchAll: searchAll,
     searchAniLibria: searchAniLibria,

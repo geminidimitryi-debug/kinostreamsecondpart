@@ -63,6 +63,7 @@ fun MainScreen() {
     val isWide = rememberIsWideScreen()
     var selectedTab by remember { mutableStateOf(MainTab.HOME) }
     var selectedDetailMedia by remember { mutableStateOf<MediaSearchResult?>(null) }
+    var detailBackStack by remember { mutableStateOf<List<MediaSearchResult>>(emptyList()) }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
     var showAccountDialog by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
@@ -85,6 +86,7 @@ fun MainScreen() {
                     onSelectTab = {
                         selectedTab = it
                         selectedDetailMedia = null
+                        detailBackStack = emptyList()
                     }
                 )
 
@@ -92,7 +94,10 @@ fun MainScreen() {
                     TabContent(
                         selectedTab = selectedTab,
                         bottomPadding = 32.dp,
-                        onOpenDetail = { selectedDetailMedia = it },
+                        onOpenDetail = {
+                            detailBackStack = emptyList()
+                            selectedDetailMedia = it
+                        },
                         onStartPlayback = { activePlayback = it },
                         onOpenAccount = { showAccountDialog = true }
                     )
@@ -103,7 +108,10 @@ fun MainScreen() {
             TabContent(
                 selectedTab = selectedTab,
                 bottomPadding = 100.dp,
-                onOpenDetail = { selectedDetailMedia = it },
+                onOpenDetail = {
+                    detailBackStack = emptyList()
+                    selectedDetailMedia = it
+                },
                 onStartPlayback = { activePlayback = it },
                 onOpenAccount = { showAccountDialog = true }
             )
@@ -139,8 +147,19 @@ fun MainScreen() {
         selectedDetailMedia?.let { media ->
             MediaDetailScreen(
                 media = media,
-                onBack = { selectedDetailMedia = null },
-                onStartPlayback = { activePlayback = it }
+                onBack = {
+                    if (detailBackStack.isNotEmpty()) {
+                        selectedDetailMedia = detailBackStack.last()
+                        detailBackStack = detailBackStack.dropLast(1)
+                    } else {
+                        selectedDetailMedia = null
+                    }
+                },
+                onStartPlayback = { activePlayback = it },
+                onOpenRelated = { related ->
+                    detailBackStack = detailBackStack + media
+                    selectedDetailMedia = related
+                }
             )
         }
 
