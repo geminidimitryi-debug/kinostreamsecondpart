@@ -312,44 +312,84 @@
     return null;
   }
 
+  const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
   // ---------------------------------------------------------------------------
-  //  datavex (Kinopoisk ID → HLS)
+  //  Collaps / datavex (зеркала по Kinopoisk ID → HLS)
   // ---------------------------------------------------------------------------
 
   const embedCache = new Map(); // url -> { ts, html }
   const datavexSeasonsCache = new Map(); // kpId -> { ts, data }
+  let collapsCooldownUntil = 0;
 
-  function datavexEmbedUrl(kpId, isSeries, season, episode) {
-    let url = CFG.DATA_VEX_BASE + kpId + '?theme=2';
+  function collapsBases() {
+    if (Array.isArray(CFG.COLLAPS_BASES) && CFG.COLLAPS_BASES.length) return CFG.COLLAPS_BASES;
+    return [CFG.DATA_VEX_BASE || 'https://api.kinogram.best/embed/kp/'];
+  }
+
+  function buildCollapsUrl(base, kpId, isSeries, season, episode) {
+    let url = base + kpId + '?theme=2';
     if (isSeries) url += '&season=' + encodeURIComponent(season) + '&episode=' + encodeURIComponent(episode);
     return url + '&sharing=false&fullscreenTitleOnly=true&noPreview=true';
   }
 
-  async function fetchDatavexHtml(kpId, isSeries, season, episode) {
-    const url = datavexEmbedUrl(kpId, isSeries, season, episode);
+  function datavexEmbedUrl(kpId, isSeries, season, episode) {
+    return buildCollapsUrl(collapsBases()[0], kpId, isSeries, season, episode);
+  }
+
+  function isValidCollapsHtml(text) {
+    if (!text || text.length < 500) return false;
+    return text.indexOf('makePlayer') >= 0 || text.indexOf('playlist:') >= 0 || /\.m3u8/i.test(text);
+  }
+
+  async function fetchCollapsHtmlDirect(url) {
     const cached = embedCache.get(url);
     if (cached && Date.now() - cached.ts < 4 * 60 * 1000) return cached.html;
-
-    let lastStatus = 0;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await window.KSBridge.fetchText(url, {
-        headers: {
-          'User-Agent': MOBILE_UA,
-          'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8',
-          'Referer': url
-        },
-        timeoutMs: 20000
-      });
-      lastStatus = res.status;
-      if (res.ok && res.text && res.text.length > 500) {
-        embedCache.set(url, { ts: Date.now(), html: res.text });
-        return res.text;
-      }
-      const retryable = res.status === 0 || res.status === 422 || res.status === 429 || res.status === 408 || res.status >= 500;
-      if (!retryable) break;
-      if (attempt < 2) await sleep(300 * (attempt + 1));
+    const res = await window.KSBridge.fetchText(url, {
+      headers: {
+        'User-Agent': MOBILE_UA,
+        'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8',
+        'Referer': url
+      },
+      timeoutMs: 10000
+    });
+    if (res.ok && isValidCollapsHtml(res.text)) {
+      collapsCooldownUntil = 0;
+      embedCache.set(url, { ts: Date.now(), html: res.text });
+      return res.text;
     }
-    throw new Error('Сервер видео (datavex) не ответил' + (lastStatus ? ' (код ' + lastStatus + ')' : '') + '. Попробуйте ещё раз.');
+    const err = new Error('HTTP ' + (res.status || 0));
+    err.status = res.status || 0;
+    throw err;
+  }
+
+  async function fetchDatavexHtml(kpId, isSeries, season, episode) {
+    const primaryUrl = datavexEmbedUrl(kpId, isSeries, season, episode);
+    const cachedPrimary = embedCache.get(primaryUrl);
+    if (cachedPrimary && Date.now() - cachedPrimary.ts < 4 * 60 * 1000) return cachedPrimary.html;
+
+    if (Date.now() < collapsCooldownUntil) {
+      throw new Error('Зеркала Collaps временно ограничивают запросы.');
+    }
+
+    const bases = collapsBases();
+    let lastStatus = 0;
+    let rateLimitedAll = true;
+    for (let i = 0; i < bases.length; i++) {
+      const url = buildCollapsUrl(bases[i], kpId, isSeries, season, episode);
+      try {
+        const html = await fetchCollapsHtmlDirect(url);
+        embedCache.set(primaryUrl, { ts: Date.now(), html: html });
+        return html;
+      } catch (e) {
+        lastStatus = e.status || 0;
+        if (lastStatus !== 422 && lastStatus !== 429 && lastStatus !== 503) rateLimitedAll = false;
+      }
+    }
+    if (rateLimitedAll && lastStatus) {
+      collapsCooldownUntil = Date.now() + 90 * 1000;
+    }
+    throw new Error('Сервер видео (Collaps) не ответил' + (lastStatus ? ' (код ' + lastStatus + ')' : '') + '.');
   }
 
   function extractDatavexSeasonsJson(html) {
@@ -402,10 +442,20 @@
     const sObj = seasons.find(function (s) {
       return s && (Number(s.season) === Number(season) || String(s.season) === String(season));
     });
-    if (!sObj || !Array.isArray(sObj.episodes)) return null;
-    const eObj = sObj.episodes.find(function (e) {
-      return e && (Number(e.episode) === Number(episode) || String(e.episode) === String(episode));
+    if (!sObj || !Array.isArray(sObj.episodes) || !sObj.episodes.length) return null;
+    const epNum = Number(episode);
+    let eObj = sObj.episodes.find(function (e) {
+      return e && (Number(e.episode) === epNum || String(e.episode) === String(episode));
     });
+    // Некоторые сериалы (напр. «Кухня») имеют сквозную нумерацию (2 сезон: 21..40),
+    // а из истории/резервного плана может прийти 1..20 внутри сезона.
+    if (!eObj && epNum >= 1) {
+      const sorted = sObj.episodes.slice().sort(function (a, b) { return (Number(a && a.episode) || 0) - (Number(b && b.episode) || 0); });
+      const firstEp = Number(sorted[0] && sorted[0].episode) || 0;
+      if (firstEp > 1 && epNum <= sorted.length) {
+        eObj = sorted[epNum - 1];
+      }
+    }
     if (!eObj) return null;
     const cleaned = decodeEscapes(cleanStr(eObj.hls)).trim();
     return /^https?:\/\//i.test(cleaned) ? cleaned : null;
@@ -419,6 +469,7 @@
     function add(url) {
       const cleaned = String(url || '').trim().replace(/[)\]},;]+$/, '');
       if (!/^https?:\/\//i.test(cleaned) || seen.has(cleaned)) return;
+      if (/(vast|vmap|vpaid|advert|\/ads?\/|preroll|midroll|postroll|trailer|preview|sprite|thumb)/i.test(cleaned)) return;
       seen.add(cleaned);
       found.push(cleaned);
     }
@@ -427,13 +478,13 @@
     while ((m = m3u8Re.exec(text)) !== null) add(m[0]);
     const mp4Re = /https?:\/\/[^"'\s<>\\]+?\.mp4(?=["'\s<>\\,]|$)/gi;
     while ((m = mp4Re.exec(text)) !== null) add(m[0]);
-    // Сначала HLS, потом mp4
     const hls = found.filter(function (u) { return /\.m3u8(\?|$)/i.test(u); });
     const mp4 = found.filter(function (u) { return /\.mp4(\?|$)/i.test(u); });
     return hls.concat(mp4);
   }
 
   async function verifyHls(url) {
+    if (!url || !/^https?:\/\//i.test(url)) return false;
     const res = await window.KSBridge.fetchText(url, {
       headers: { 'User-Agent': MOBILE_UA, 'Accept': '*/*' },
       timeoutMs: 12000
@@ -441,28 +492,56 @@
     return res.ok && /#EXTM3U/i.test(res.text.slice(0, 3000));
   }
 
-  async function resolveDatavex(kpId, isSeries, season, episode) {
-    const html = await fetchDatavexHtml(kpId, isSeries, season, episode);
+  async function resolveCollapsFromHtml(html, isSeries, season, episode) {
     const seasons = parseDatavexSeasons(html);
     if (seasons) {
       const url = selectDatavexStream(seasons, season, episode);
-      if (url) return { url: url, sourceName: 'Прямой поток (HLS)', isHls: true };
-      if (isSeries) {
-        throw new Error('В источнике нет серии ' + episode + ' (сезон ' + season + '). Возможно, серия ещё не вышла.');
+      if (url) {
+        const ok = await verifyHls(url);
+        if (ok) return { url: url, sourceName: 'Collaps (HLS)', isHls: true };
       }
+      if (isSeries) return null;
     }
     const candidates = extractFallbackStreams(html);
-    // Для фильмов: первый m3u8 в HTML — master-плейлист
     for (let i = 0; i < Math.min(candidates.length, 5); i++) {
       const cand = candidates[i];
       if (/\.m3u8(\?|$)/i.test(cand)) {
         const ok = await verifyHls(cand);
-        if (ok) return { url: cand, sourceName: 'Прямой поток (HLS)', isHls: true };
+        if (ok) return { url: cand, sourceName: 'Collaps (HLS)', isHls: true };
       } else if (/\.mp4(\?|$)/i.test(cand)) {
-        return { url: cand, sourceName: 'Прямой поток (MP4)', isHls: false };
+        return { url: cand, sourceName: 'Collaps (MP4)', isHls: false };
       }
     }
+    return null;
+  }
+
+  async function resolveDatavex(kpId, isSeries, season, episode) {
+    const html = await fetchDatavexHtml(kpId, isSeries, season, episode);
+    const res = await resolveCollapsFromHtml(html, isSeries, season, episode);
+    if (res) return res;
+    if (isSeries) {
+      throw new Error('В источнике нет серии ' + episode + ' (сезон ' + season + ').');
+    }
     throw new Error('Не удалось найти видеопоток для этого тайтла.');
+  }
+
+  async function resolveCollapsUrl(iframeUrl, isSeries, season, episode) {
+    if (!iframeUrl || Date.now() < collapsCooldownUntil) return null;
+    const targets = [iframeUrl];
+    const kinogramMirror = String(iframeUrl).replace(/https?:\/\/[^\/]+/i, 'https://api.kinogram.best');
+    if (kinogramMirror !== iframeUrl) targets.unshift(kinogramMirror);
+    for (let i = 0; i < targets.length; i++) {
+      let u = targets[i];
+      if (isSeries) {
+        u += (u.indexOf('?') >= 0 ? '&' : '?') + 'season=' + encodeURIComponent(season) + '&episode=' + encodeURIComponent(episode);
+      }
+      try {
+        const html = await fetchCollapsHtmlDirect(u);
+        const out = await resolveCollapsFromHtml(html, isSeries, season, episode);
+        if (out) return out;
+      } catch (_e) {}
+    }
+    return null;
   }
 
   async function fetchDatavexSeasons(kpId) {
@@ -486,6 +565,470 @@
     const data = seasons.length ? seasons : null;
     datavexSeasonsCache.set(kpId, { ts: Date.now(), data: data });
     return data;
+  }
+
+  // ---------------------------------------------------------------------------
+  //  Kinobox (fbphdplay.top / api.kinobox.tv) → Veoveo + Turbo + Collaps
+  // ---------------------------------------------------------------------------
+
+  const kinoboxCache = new Map(); // kpId -> { ts, players }
+  const kinoboxInFlight = new Map(); // kpId -> Promise
+  const veoveoCache = new Map(); // iframeUrl -> { ts, episodes }
+  const veoveoInFlight = new Map(); // iframeUrl -> Promise
+  const turboCache = new Map(); // iframeUrl -> { ts, data }
+  const turboInFlight = new Map(); // iframeUrl -> Promise
+
+  function kinoboxBases() {
+    if (Array.isArray(CFG.KINOBOX_BASES) && CFG.KINOBOX_BASES.length) return CFG.KINOBOX_BASES;
+    return ['https://fbphdplay.top/api/players', 'https://api.kinobox.tv/api/players'];
+  }
+
+  async function fetchKinoboxPlayers(kpId) {
+    if (!kpId) return [];
+    const cached = kinoboxCache.get(kpId);
+    if (cached && Date.now() - cached.ts < 15 * 60 * 1000) return cached.players;
+    if (kinoboxInFlight.has(kpId)) return kinoboxInFlight.get(kpId);
+
+    const promise = (async function () {
+      const bases = kinoboxBases();
+      for (let i = 0; i < bases.length; i++) {
+        const base = bases[i];
+        const url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'kinopoisk=' + encodeURIComponent(kpId);
+        try {
+          const res = await window.KSBridge.fetchJson(url, {
+            headers: {
+              'User-Agent': DESKTOP_UA,
+              'Accept': 'application/json',
+              'Referer': 'https://fbphdplay.top/'
+            },
+            timeoutMs: 12000
+          });
+          const list = res.ok && res.data && Array.isArray(res.data.data) ? res.data.data : null;
+          if (list && list.length) {
+            const valid = list.filter(function (p) { return p && p.iframeUrl; });
+            if (valid.length) {
+              kinoboxCache.set(kpId, { ts: Date.now(), players: valid });
+              return valid;
+            }
+          }
+        } catch (_e) {}
+      }
+      return [];
+    })();
+
+    kinoboxInFlight.set(kpId, promise);
+    try {
+      return await promise;
+    } finally {
+      kinoboxInFlight.delete(kpId);
+    }
+  }
+
+  function sliceBalancedBraces(text, fromIdx) {
+    const start = text.indexOf('{', fromIdx);
+    if (start < 0) return null;
+    let depth = 0;
+    let inStr = false;
+    let qChar = '';
+    let esc = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text.charAt(i);
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === qChar) inStr = false;
+      } else if (ch === '"' || ch === "'") {
+        inStr = true;
+        qChar = ch;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) return text.slice(start, i + 1);
+      }
+    }
+    return null;
+  }
+
+  function parseVeoveoConfig(html) {
+    const baseMatch = /window\.ENV_BASE_URL\s*=\s*['"]([^'"]+)['"]/i.exec(html);
+    if (!baseMatch) return null;
+    const headers = {};
+    const headersAt = html.indexOf('window.REQUEST_HEADERS');
+    if (headersAt >= 0) {
+      const raw = sliceBalancedBraces(html, headersAt);
+      if (raw) {
+        let parsed = null;
+        try { parsed = JSON.parse(raw); } catch (_e) {
+          try {
+            const jsonified = raw
+              .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, function (_m, inner) {
+                return '"' + inner.replace(/"/g, '\\"') + '"';
+              })
+              .replace(/,\s*}/g, '}');
+            parsed = JSON.parse(jsonified);
+          } catch (_e2) { parsed = null; }
+        }
+        if (parsed && typeof parsed === 'object') {
+          Object.keys(parsed).forEach(function (k) {
+            if (typeof parsed[k] === 'string') headers[k] = parsed[k];
+          });
+        }
+      }
+    }
+    return { base: baseMatch[1].replace(/\/+$/, ''), headers: headers };
+  }
+
+  async function fetchVeoveoEpisodes(iframeUrl) {
+    const cached = veoveoCache.get(iframeUrl);
+    if (cached && Date.now() - cached.ts < 15 * 60 * 1000) return cached.episodes;
+    if (veoveoInFlight.has(iframeUrl)) return veoveoInFlight.get(iframeUrl);
+
+    const promise = (async function () {
+      const res = await window.KSBridge.fetchText(iframeUrl, {
+        headers: { 'User-Agent': DESKTOP_UA, 'Referer': 'https://fbphdplay.top/' },
+        timeoutMs: 12000
+      });
+      if (!res.ok || !res.text) return null;
+      const cfg = parseVeoveoConfig(res.text);
+      if (!cfg || !cfg.base) return null;
+      let movieId = '';
+      let origin = 'https://kurolesya.link';
+      try {
+        const u = new URL(res.url || iframeUrl);
+        movieId = u.searchParams.get('movie_id') || '';
+        origin = u.origin || origin;
+      } catch (_e) {}
+      if (!movieId) {
+        try { movieId = new URL(iframeUrl).searchParams.get('movie_id') || ''; } catch (_e) {}
+      }
+      if (!movieId) return null;
+      const epUrl = cfg.base + '/catalog-api/episodes?content-id=' + encodeURIComponent(movieId);
+      const epRes = await window.KSBridge.fetchJson(epUrl, {
+        headers: Object.assign({}, cfg.headers, {
+          'User-Agent': DESKTOP_UA,
+          'Accept': 'application/json',
+          'Referer': origin + '/',
+          'Origin': origin
+        }),
+        timeoutMs: 12000
+      });
+      if (!epRes.ok || !Array.isArray(epRes.data) || !epRes.data.length) return null;
+      veoveoCache.set(iframeUrl, { ts: Date.now(), episodes: epRes.data });
+      return epRes.data;
+    })();
+
+    veoveoInFlight.set(iframeUrl, promise);
+    try {
+      return await promise;
+    } finally {
+      veoveoInFlight.delete(iframeUrl);
+    }
+  }
+
+  function scoreRussianTrackName(name, isForeign) {
+    const s = cleanStr(name);
+    const low = norm(s);
+    if (!s) return 0;
+    if (/\((?:ukr|ua)\)|\bукр\b|\bбагатог/i.test(s)) return -200;
+    if (/\((?:de|pt|es|fr|it|jp|ja|en|eng)\)/i.test(s)) return -250;
+    if (/оригинал\s*\(eng\)/i.test(low)) return -250;
+    if (low === 'original' || low === 'оригинал' || low === 'default') {
+      return isForeign ? 25 : 90;
+    }
+    let score = 0;
+    if (/\bдубляж\b|\bдублир|\(ru\)\s*dub|\bdub\b|пифагор|мосфильм|невафильм|rhs|red head sound/i.test(low)) score += 200;
+    else if (/\bmvo\b|многогол|lostfilm|tvshows|hdrezka|newstudio|jaskier|кубик/i.test(low)) score += 160;
+    else if (/\bdvo\b|двухгол|авторск|\bvo\b|одноголос/i.test(low)) score += 120;
+    if (/\(ru\)|\(rus\)|\bрус\b|[а-яё]/i.test(s)) score += 60;
+    return score;
+  }
+
+  function selectVeoveoEpisode(episodes, isSeries, season, episode) {
+    if (!Array.isArray(episodes) || !episodes.length) return null;
+    if (!isSeries) return episodes[0];
+    const s = Number(season) || 1;
+    const e = Number(episode) || 1;
+    let found = episodes.find(function (ep) {
+      return ep && (ep.season ? Number(ep.season.order) === s : s === 1) && Number(ep.order) === e;
+    });
+    if (!found && e > 1) {
+      // Если пришёл сквозной номер серии (например, 21 для 2 сезона «Кухни»), переводим в номер внутри сезона.
+      const bySeason = new Map();
+      episodes.forEach(function (ep) {
+        if (!ep) return;
+        const sn = ep.season && Number(ep.season.order) > 0 ? Number(ep.season.order) : 1;
+        if (!bySeason.has(sn)) bySeason.set(sn, []);
+        bySeason.get(sn).push(ep);
+      });
+      let prior = 0;
+      Array.from(bySeason.keys()).sort(function (a, b) { return a - b; }).forEach(function (sn) {
+        if (sn < s) prior += bySeason.get(sn).length;
+      });
+      const curList = (bySeason.get(s) || []).slice().sort(function (a, b) { return (Number(a.order) || 0) - (Number(b.order) || 0); });
+      const rel = e - prior;
+      if (rel >= 1 && rel <= curList.length) {
+        found = curList.find(function (ep) { return Number(ep.order) === rel; }) || curList[rel - 1];
+      }
+    }
+    return found || null;
+  }
+
+  async function resolveVeoveo(iframeUrl, isSeries, season, episode, item) {
+    const episodes = await fetchVeoveoEpisodes(iframeUrl);
+    if (!episodes) return null;
+    const ep = selectVeoveoEpisode(episodes, isSeries, season, episode);
+    if (!ep || !Array.isArray(ep.episodeVariants)) return null;
+    const isForeign = !!(item && item.originalTitle && /[a-z]/i.test(item.originalTitle));
+    const variants = ep.episodeVariants
+      .map(function (v) {
+        const u = cleanStr(v && (v.filepath || v.m3u8MasterFilePath));
+        return u && /^https?:\/\//i.test(u) ? { title: cleanStr(v.title) || 'Озвучка', url: u, score: scoreRussianTrackName(v.title, isForeign) } : null;
+      })
+      .filter(Boolean)
+      .sort(function (a, b) { return b.score - a.score; });
+    for (let i = 0; i < Math.min(3, variants.length); i++) {
+      if (await verifyHls(variants[i].url)) {
+        return { url: variants[i].url, sourceName: 'Veoveo (HLS)', isHls: true };
+      }
+    }
+    return null;
+  }
+
+  function veoveoToSeasons(episodes) {
+    if (!Array.isArray(episodes) || !episodes.length) return null;
+    const map = new Map();
+    episodes.forEach(function (ep) {
+      if (!ep) return;
+      const sNum = ep.season && Number(ep.season.order) > 0 ? Number(ep.season.order) : 1;
+      const eNum = Number(ep.order) || 0;
+      if (eNum <= 0) return;
+      if (!map.has(sNum)) map.set(sNum, []);
+      map.get(sNum).push({ episode: eNum, title: cleanStr(ep.title) || ('Серия ' + eNum) });
+    });
+    const seasons = Array.from(map.keys()).sort(function (a, b) { return a - b; }).map(function (sNum) {
+      const eps = map.get(sNum).sort(function (a, b) { return a.episode - b.episode; });
+      return { season: sNum, episodes: eps };
+    }).filter(function (s) { return s.episodes.length > 0; });
+    return seasons.length ? seasons : null;
+  }
+
+  function decodeBase64Utf8(b64) {
+    let s = String(b64 || '').replace(/[^A-Za-z0-9+/=]/g, '');
+    while (s.length % 4 !== 0) s += '=';
+    const bin = atob(s);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (typeof TextDecoder !== 'undefined') return new TextDecoder('utf-8').decode(bytes);
+    return decodeURIComponent(escape(bin));
+  }
+
+  function parseTurboPayload(html) {
+    if (!html) return null;
+    const idx = html.indexOf('new Player(');
+    if (idx < 0) return null;
+    const q = html.charAt(idx + 11);
+    if (q !== '"' && q !== "'") return null;
+    const end = html.indexOf(q, idx + 12);
+    if (end < 0) return null;
+    const enc = html.slice(idx + 12, end);
+    const eyIdx = enc.indexOf('eyJ');
+    if (eyIdx < 0) return null;
+    const cleaned = enc.slice(eyIdx).replace(/\/\/[^=]{3,16}=/g, '');
+    try {
+      return JSON.parse(decodeBase64Utf8(cleaned));
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function parseTurboQualities(fileStr) {
+    const raw = cleanStr(fileStr);
+    if (!raw) return [];
+    const qualities = [];
+    const seen = new Set();
+    const re = /\[(\d{3,4})p\]([^,\[]+)/gi;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const h = Number(m[1]) || 0;
+      const part = m[2].split(/\s+or\s+/i)[0].trim();
+      if (!/^https?:\/\//i.test(part) || seen.has(part)) continue;
+      seen.add(part);
+      qualities.push({ label: h + 'p', height: h, url: part });
+    }
+    if (!qualities.length && /^https?:\/\//i.test(raw)) {
+      const first = raw.split(/[,\s]+/)[0].trim();
+      if (/^https?:\/\//i.test(first)) qualities.push({ label: 'HD', height: 720, url: first });
+    }
+    qualities.sort(function (a, b) { return (b.height || 0) - (a.height || 0); });
+    return qualities;
+  }
+
+  async function fetchTurboPayload(iframeUrl) {
+    const cached = turboCache.get(iframeUrl);
+    if (cached && Date.now() - cached.ts < 15 * 60 * 1000) return cached.data;
+    if (turboInFlight.has(iframeUrl)) return turboInFlight.get(iframeUrl);
+
+    const promise = (async function () {
+      const res = await window.KSBridge.fetchText(iframeUrl, {
+        headers: { 'User-Agent': DESKTOP_UA, 'Referer': 'https://fbphdplay.top/' },
+        timeoutMs: 12000
+      });
+      if (!res.ok || !res.text) return null;
+      const obj = parseTurboPayload(res.text);
+      if (!obj || !obj.file) return null;
+      turboCache.set(iframeUrl, { ts: Date.now(), data: obj });
+      return obj;
+    })();
+
+    turboInFlight.set(iframeUrl, promise);
+    try {
+      return await promise;
+    } finally {
+      turboInFlight.delete(iframeUrl);
+    }
+  }
+
+  function parseNumberFromLabel(label, fallback) {
+    const m = /(\d+)/.exec(String(label || ''));
+    return m ? Number(m[1]) : fallback;
+  }
+
+  function pickBestTurboFile(entries, isForeign) {
+    if (!Array.isArray(entries) || !entries.length) return null;
+    const ranked = entries.map(function (entry) {
+      const q = parseTurboQualities(entry && entry.file);
+      return { entry: entry, qualities: q, score: scoreRussianTrackName(entry && entry.title, isForeign) };
+    }).filter(function (x) { return x.qualities.length > 0; });
+    if (!ranked.length) return null;
+    ranked.sort(function (a, b) { return b.score - a.score; });
+    return ranked[0];
+  }
+
+  async function resolveTurbo(iframeUrl, isSeries, season, episode, item) {
+    const payload = await fetchTurboPayload(iframeUrl);
+    if (!payload || !payload.file) return null;
+    const isForeign = !!(item && item.originalTitle && /[a-z]/i.test(item.originalTitle));
+    const f = payload.file;
+
+    if (typeof f === 'string') {
+      if (isSeries) return null;
+      const q = parseTurboQualities(f);
+      if (!q.length) return null;
+      return { url: q[0].url, qualities: q, sourceName: 'Turbo (MP4)', isHls: false };
+    }
+    if (!Array.isArray(f) || !f.length) return null;
+
+    if (!isSeries || !Array.isArray(f[0].folder)) {
+      const picked = pickBestTurboFile(f, isForeign);
+      if (!picked) return null;
+      return { url: picked.qualities[0].url, qualities: picked.qualities, sourceName: 'Turbo (MP4)', isHls: false };
+    }
+
+    const s = Number(season) || 1;
+    const e = Number(episode) || 1;
+    const sObj = f.find(function (sec, idx) { return parseNumberFromLabel(sec && sec.title, idx + 1) === s; });
+    if (!sObj || !Array.isArray(sObj.folder) || !sObj.folder.length) return null;
+
+    let epObj = sObj.folder.find(function (ep, idx) { return parseNumberFromLabel(ep && ep.title, idx + 1) === e; });
+    if (!epObj && e > 1) {
+      let prior = 0;
+      f.forEach(function (sec, idx) {
+        const sn = parseNumberFromLabel(sec && sec.title, idx + 1);
+        if (sn < s && Array.isArray(sec.folder)) prior += sec.folder.length;
+      });
+      const rel = e - prior;
+      if (rel >= 1 && rel <= sObj.folder.length) epObj = sObj.folder[rel - 1];
+    }
+    if (!epObj) return null;
+
+    if (typeof epObj.file === 'string') {
+      const q = parseTurboQualities(epObj.file);
+      if (!q.length) return null;
+      return { url: q[0].url, qualities: q, sourceName: 'Turbo (MP4)', isHls: false };
+    }
+    if (Array.isArray(epObj.folder)) {
+      const picked = pickBestTurboFile(epObj.folder, isForeign);
+      if (!picked) return null;
+      return { url: picked.qualities[0].url, qualities: picked.qualities, sourceName: 'Turbo (MP4)', isHls: false };
+    }
+    return null;
+  }
+
+  function turboToSeasons(payload) {
+    if (!payload || !Array.isArray(payload.file) || !payload.file.length || !Array.isArray(payload.file[0].folder)) return null;
+    const seasons = payload.file.map(function (sec, sIdx) {
+      const sNum = parseNumberFromLabel(sec && sec.title, sIdx + 1);
+      const eps = (Array.isArray(sec && sec.folder) ? sec.folder : []).map(function (ep, eIdx) {
+        const eNum = parseNumberFromLabel(ep && ep.title, eIdx + 1);
+        let epTitle = 'Серия ' + eNum;
+        const dub = Array.isArray(ep && ep.folder) && ep.folder[0] ? ep.folder[0] : null;
+        const rawT1 = cleanStr(dub && dub.t1);
+        const m = /^S\d+E\d+\s*-\s*(.+)$/i.exec(rawT1);
+        if (m && cleanStr(m[1])) epTitle = cleanStr(m[1]);
+        return { episode: eNum, title: epTitle };
+      }).filter(function (x) { return x.episode > 0; }).sort(function (a, b) { return a.episode - b.episode; });
+      return { season: sNum, episodes: eps };
+    }).filter(function (s) { return s.season > 0 && s.episodes.length > 0; }).sort(function (a, b) { return a.season - b.season; });
+    return seasons.length ? seasons : null;
+  }
+
+  async function fetchKinoboxSeasons(kpId) {
+    const players = await fetchKinoboxPlayers(kpId);
+    if (!players.length) return null;
+    const veoveo = players.find(function (p) { return /veoveo/i.test(String(p.type || '')); });
+    if (veoveo) {
+      try {
+        const eps = await fetchVeoveoEpisodes(veoveo.iframeUrl);
+        const seasons = veoveoToSeasons(eps);
+        if (seasons) return seasons;
+      } catch (_e) {}
+    }
+    const turbo = players.find(function (p) { return /turbo/i.test(String(p.type || '')); });
+    if (turbo) {
+      try {
+        const payload = await fetchTurboPayload(turbo.iframeUrl);
+        const seasons = turboToSeasons(payload);
+        if (seasons) return seasons;
+      } catch (_e) {}
+    }
+    return null;
+  }
+
+  async function resolveByKinopoisk(kpId, isSeries, season, episode, item) {
+    // 1. Прямой Collaps (kinogram / nextembed / ortified / datavex)
+    try {
+      const col = await resolveDatavex(kpId, isSeries, season, episode);
+      if (col && col.url) return col;
+    } catch (_e) {}
+
+    // 2. Плееры из Kinobox (Veoveo HLS → Turbo MP4 → альтернативный Collaps URL)
+    const players = await fetchKinoboxPlayers(kpId);
+    if (players.length) {
+      const collapsP = players.find(function (p) { return /collaps/i.test(String(p.type || '')); });
+      const veoveoP = players.find(function (p) { return /veoveo/i.test(String(p.type || '')); });
+      const turboP = players.find(function (p) { return /turbo/i.test(String(p.type || '')); });
+
+      if (veoveoP) {
+        try {
+          const ve = await resolveVeoveo(veoveoP.iframeUrl, isSeries, season, episode, item);
+          if (ve && ve.url) return ve;
+        } catch (_e) {}
+      }
+      if (turboP) {
+        try {
+          const tu = await resolveTurbo(turboP.iframeUrl, isSeries, season, episode, item);
+          if (tu && tu.url) return tu;
+        } catch (_e) {}
+      }
+      if (collapsP && /\/embed\/movie\//i.test(collapsP.iframeUrl)) {
+        try {
+          const cm = await resolveCollapsUrl(collapsP.iframeUrl, isSeries, season, episode);
+          if (cm && cm.url) return cm;
+        } catch (_e) {}
+      }
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------------
@@ -550,9 +1093,13 @@
         seasons: [{ season: 1, episodes: rangeEpisodes(1, animeEpisodeCount(item)) }]
       };
     }
-    // Сериал (Kinopoisk / datavex)
+    // Сериал (Kinopoisk: Collaps → Kinobox Veoveo/Turbo)
     if (item.kpId) {
-      const seasons = await fetchDatavexSeasons(item.kpId);
+      let seasons = null;
+      try { seasons = await fetchDatavexSeasons(item.kpId); } catch (_e) { seasons = null; }
+      if (!seasons || !seasons.length) {
+        try { seasons = await fetchKinoboxSeasons(item.kpId); } catch (_e) { seasons = null; }
+      }
       if (seasons && seasons.length) {
         return {
           kind: 'datavex',
@@ -848,45 +1395,314 @@
     return null;
   }
 
-  async function resolveRuTubeFallback(item, season, episode) {
-    const q = item.isSeries
-      ? (item.title + ' ' + season + ' сезон ' + episode + ' серия')
-      : (item.title + (item.year && item.year !== '—' ? ' ' + item.year : ''));
-    const sr = await window.KSBridge.fetchJson('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q), {
-      headers: { 'User-Agent': MOBILE_UA },
-      timeoutMs: 12000
-    });
-    if (!sr.ok || !sr.data || !Array.isArray(sr.data.results)) return null;
-    const minDur = item.isSeries ? 1000 : 3600;
-    const nt = norm(item.title);
-    const hits = sr.data.results.filter(function (x) {
-      if (!x || !x.id || Number(x.duration) < minDur) return false;
-      const vt = norm(x.title || '');
-      if (vt.indexOf('трейлер') >= 0 || vt.indexOf('обзор') >= 0) return false;
-      return vt.indexOf(nt.split(' ')[0]) >= 0;
-    });
-    for (let i = 0; i < Math.min(3, hits.length); i++) {
-      const pr = await window.KSBridge.fetchJson('https://rutube.ru/api/play/options/' + hits[i].id + '/?format=json&no_404=true', {
-        headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://rutube.ru/' },
-        timeoutMs: 10000
+  // ---------------------------------------------------------------------------
+  //  Строгий резервный поиск на RuTube (аналог AutoStreamResolver.kt)
+  // ---------------------------------------------------------------------------
+
+  const RT_JUNK_KEYWORDS = [
+    'rytp', 'пуп', 'реакция', 'реакции', 'реакт', 'react', 'reaction',
+    'обзор', 'разбор', 'пересказ', 'краткий пересказ', 'за 10 минут', 'за 5 минут',
+    'трейлер', 'тизер', 'trailer', 'teaser', 'промо', 'анонс',
+    'нарезка', 'лучшие моменты', 'моменты', 'приколы', 'мемы', 'шортс', 'shorts',
+    'мнение', 'критика', 'смотрю', 'смотрим', 'впервые смотрю',
+    'эдит', 'edit', 'amv', 'клип', 'опенинг', 'opening', 'эндинг', 'ending',
+    'спойлер', 'интервью', 'подкаст', 'теории', 'пасхалки', 'объяснение концовки',
+    'стрим', 'stream', 'прохождение', 'геймплей', 'gameplay', 'летсплей', 'letsplay',
+    'майнкрафт', 'minecraft', 'роблокс', 'roblox', 'гта', 'gta',
+    'видеоигра', 'видеоигры', 'симулятор', 'школьник', 'школьники', 'по мотивам игры',
+    'озвучка манги', 'манга', 'manga', 'комикс', 'аудиокнига', 'фанфик', 'пародия',
+    'все серии', 'весь сезон', 'полностью сезон', 'подряд', 'марафон', 'сборник',
+    'badcomedian', 'деконструкция', 'стоит ли смотреть', 'анализ фильма',
+    'киноклуб', 'кинореверсы', 'обсуждение', 'обсуждаем', 'видеоэссе', 'киногрехи', 'ляпы',
+    'фан-монтаж', 'переозвучка', 'смешная озвучка', 'новогодний беспредел'
+  ];
+
+  const RT_JUNK_META_KEYWORDS = [
+    'pandaplay', 'twitch', 'sites.google.com', 'roblox', 'роблокс',
+    'minecraft', 'майнкрафт', 'gta', 'гта', 'геймплей', 'gameplay',
+    'прохождение', 'летсплей', 'letsplay', 'стрим', 'stream',
+    'реакция', 'реакции', 'реакц', 'разбор', 'разбираем', 'обзор',
+    'обсуждаем', 'обсуждение', 'подкаст', 'podcast', 'видеоэссе', 'эссе',
+    'кинообзор', 'киноразбор', 'деконструкц', 'анализ фильма', 'кинокритик',
+    'трейлер', 'тизер', 'анонс', 'нарезка', 'лучшие моменты', 'пародия',
+    'донат', 'donate', 'boosty', 'бусти', 'промокод', 'сбер', 'тинькофф',
+    'накрутка', 'симулятор', 'видеоигр', 'стример', 'смотрим фильм',
+    'в реальной жизни', 'стоит ли', 'объяснение', 'пасхалк', 'концовк',
+    'грехи', 'киноляп', 'подписк', 'купить билет', 'rytp', 'пуп'
+  ];
+
+  const RT_JUNK_CATEGORIES = [
+    'видеоигр', 'игры', 'игровые', 'киберспорт', 'авто', 'красота',
+    'еда', 'кулинария', 'ремонт', 'строительство', 'недвижимость',
+    'финансы', 'крипт', 'политик', 'новости', 'обучение', 'техника', 'гаджет'
+  ];
+
+  const RT_FOREIGN_REMAKE_MARKERS = [
+    'русская версия', 'российская версия', 'нтв', 'стс', 'тнт', 'ремейк', 'адаптация'
+  ];
+
+  const RT_STOP_WORDS = new Set([
+    'в', 'во', 'на', 'с', 'со', 'и', 'к', 'по', 'о', 'об', 'из', 'от', 'за', 'у', 'до', 'не', 'но', 'а',
+    'the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'and', 'or',
+    'сериал', 'фильм', 'аниме', 'смотреть', 'онлайн', 'hd', '1080', '720'
+  ]);
+
+  function rtTokenize(normalized) {
+    return String(normalized || '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  }
+
+  function rtSignificantTokens(text) {
+    const all = rtTokenize(norm(text));
+    const filtered = all.filter(function (t) { return t.length >= 2 && !RT_STOP_WORDS.has(t); });
+    return filtered.length ? filtered : all;
+  }
+
+  function matchRuTubeTitle(videoNormTitle, expectedTitle) {
+    const expectedNorm = norm(expectedTitle).trim();
+    if (!expectedNorm) return { ok: false, score: 0 };
+    if (expectedNorm === '1+1') {
+      const matched = videoNormTitle.indexOf('1+1') >= 0 ||
+        videoNormTitle.indexOf('1 + 1') >= 0 ||
+        videoNormTitle.indexOf('один плюс один') >= 0 ||
+        videoNormTitle.indexOf('неприкасаемые') >= 0;
+      return { ok: matched, score: matched ? 100 : 0 };
+    }
+    const videoTokens = rtTokenize(videoNormTitle);
+    const expectedTokens = rtSignificantTokens(expectedNorm);
+    if (!expectedTokens.length) return { ok: false, score: 0 };
+
+    const expectedAllSet = new Set(rtTokenize(expectedNorm));
+    let extraWordCount = 0;
+    videoTokens.forEach(function (token) {
+      if (RT_STOP_WORDS.has(token)) return;
+      const yr = /^\d{4}$/.test(token) ? Number(token) : 0;
+      if (yr >= 1900 && yr <= 2099) return;
+      if (expectedAllSet.has(token)) return;
+      const stemMatch = expectedTokens.some(function (ew) {
+        if (ew.length >= 5 && token.length >= 5) {
+          const stem = ew.slice(0, Math.max(4, ew.length - 2));
+          return token.indexOf(stem) === 0 && Math.abs(token.length - ew.length) <= 2;
+        }
+        return false;
       });
-      const bal = pr.ok && pr.data && pr.data.video_balancer;
-      const hls = bal && (bal.m3u8 || bal.hls);
-      if (hls && /^https?:\/\//i.test(hls)) {
-        return { url: hls, sourceName: 'RuTube (HLS)', isHls: true };
+      if (!stemMatch) extraWordCount++;
+    });
+    const extraPenalty = Math.min(36, extraWordCount * 6);
+
+    const videoJoined = ' ' + videoTokens.join(' ') + ' ';
+    const expectedJoined = ' ' + rtTokenize(expectedNorm).join(' ') + ' ';
+    if (videoJoined.indexOf(expectedJoined) >= 0) {
+      return { ok: true, score: Math.max(25, 80 + expectedTokens.length * 10 - extraPenalty) };
+    }
+
+    let matchedCount = 0;
+    expectedTokens.forEach(function (ew) {
+      const wordMatched = videoTokens.some(function (token) {
+        if (token === ew) return true;
+        if (ew.length >= 5 && token.length >= 5) {
+          const stem = ew.slice(0, Math.max(4, ew.length - 2));
+          return token.indexOf(stem) === 0 && Math.abs(token.length - ew.length) <= 2;
+        }
+        return false;
+      });
+      if (wordMatched) matchedCount++;
+    });
+
+    const required = expectedTokens.length <= 3 ? expectedTokens.length : Math.ceil(expectedTokens.length * 0.8);
+    if (matchedCount < required) return { ok: false, score: 0 };
+    return { ok: true, score: Math.max(25, 40 + matchedCount * 15 - extraPenalty) };
+  }
+
+  function extractYears(text) {
+    const re = /(?<!\d)(19\d{2}|20[0-2]\d)(?!\d)/g;
+    const out = [];
+    let m;
+    while ((m = re.exec(text)) !== null) out.push(Number(m[1]));
+    return out;
+  }
+
+  function containsEpisodeRange(text) {
+    const r1 = /(?<!\d)(\d{1,3})\s*[-–—]\s*(\d{1,3})\s*(?:сери(?:и|й|я)|сер\.?|эпизод(?:ы|ов)?|ep)?/gi;
+    const r2 = /(?:серии|серий|эпизоды|episodes)\s*[:#№]?\s*(\d{1,3})\s*[-–—]\s*(\d{1,3})(?!\d)/gi;
+    const list = [r1, r2];
+    for (let i = 0; i < list.length; i++) {
+      let m;
+      while ((m = list[i].exec(text)) !== null) {
+        const a = Number(m[1]);
+        const b = Number(m[2]);
+        if (a < b && b < 1900) {
+          if (i === 1 || /сери|сер\.|эпизод|ep/i.test(m[0]) || (a <= 30 && b <= 30 && b - a >= 1)) return true;
+        }
       }
+    }
+    return false;
+  }
+
+  function extractSeasonAndEpisode(text) {
+    const seasons = new Set();
+    const episodes = new Set();
+    const sxe = /(?<![a-zа-яё0-9])s0*(\d{1,2})\s*[.\-_ ]?\s*e0*(\d{1,4})(?!\d)/gi;
+    const xfmt = /(?<!\d)0*(\d{1,2})\s*[xх]\s*0*(\d{1,4})(?!\d)/gi;
+    const sBef = /(?<!\d)0*(\d{1,2})\s*(?:сезон(?:а|е|ов)?|сез\.?|season)(?![a-zа-яё0-9])/gi;
+    const sAft = /(?<![a-zа-яё0-9])(?:сезон|season)\s*[:#№\-]?\s*0*(\d{1,2})(?!\d)/gi;
+    const eBef = /(?<!\d)0*(\d{1,4})\s*[-–—]?\s*(?:сери(?:я|и|ю|й)|сер\.?|эпизод(?:а|е|ов)?|эп\.?|episode|ep\.?)(?![a-zа-яё0-9])/gi;
+    const eAft = /(?<![a-zа-яё0-9])(?:серия|серии|эпизод|episode|ep\.?)\s*[:#№\-]?\s*0*(\d{1,4})(?!\d)/gi;
+
+    let m;
+    [sxe, xfmt].forEach(function (re) {
+      while ((m = re.exec(text)) !== null) {
+        const sv = Number(m[1]), ev = Number(m[2]);
+        if (sv >= 1 && sv <= 50) seasons.add(sv);
+        if (ev >= 1 && ev <= 1899) episodes.add(ev);
+      }
+    });
+    [sBef, sAft].forEach(function (re) {
+      while ((m = re.exec(text)) !== null) {
+        const sv = Number(m[1]);
+        if (sv >= 1 && sv <= 50) seasons.add(sv);
+      }
+    });
+    [eBef, eAft].forEach(function (re) {
+      while ((m = re.exec(text)) !== null) {
+        const ev = Number(m[1]);
+        if (ev >= 1 && ev <= 1899) episodes.add(ev);
+      }
+    });
+    return { seasons: seasons, episodes: episodes };
+  }
+
+  function setEqualsSingle(set, val) {
+    return set.size === 1 && set.has(val);
+  }
+
+  function isJunkRuTubeCandidate(c, item, season, episode) {
+    const titleNorm = norm(c.title);
+    const metaNorm = norm((c.author || '') + ' ' + (c.category || '') + ' ' + (c.description || ''));
+    const catNorm = norm(c.category || '');
+    if (RT_JUNK_CATEGORIES.some(function (k) { return catNorm.indexOf(k) >= 0; })) return { ok: false, score: 0 };
+    if (RT_JUNK_META_KEYWORDS.some(function (k) { return metaNorm.indexOf(k) >= 0; })) return { ok: false, score: 0 };
+    if (RT_JUNK_KEYWORDS.some(function (k) { return titleNorm.indexOf(k) >= 0; })) return { ok: false, score: 0 };
+    if (item.isSeries && containsEpisodeRange(titleNorm)) return { ok: false, score: 0 };
+    const isForeign = !!(item.originalTitle && /[a-z]/i.test(item.originalTitle));
+    if (isForeign && RT_FOREIGN_REMAKE_MARKERS.some(function (k) { return titleNorm.indexOf(k) >= 0; })) return { ok: false, score: 0 };
+
+    const dur = Number(c.duration) || 0;
+    const minDur = item.isSeries ? (item.isAnime ? 900 : 1000) : 3600;
+    const maxDur = item.isSeries ? (item.isAnime ? 2700 : 5400) : 16000;
+    if (dur <= 0 || dur < minDur || dur > maxDur) return { ok: false, score: 0 };
+
+    const ruMatch = matchRuTubeTitle(titleNorm, item.title);
+    const origMatch = item.originalTitle ? matchRuTubeTitle(titleNorm, item.originalTitle) : { ok: false, score: 0 };
+    if (!ruMatch.ok && !origMatch.ok) return { ok: false, score: 0 };
+    let score = Math.max(ruMatch.score, origMatch.score);
+
+    const expectedYear = /^\d{4}/.test(String(item.year || '')) ? Number(String(item.year).slice(0, 4)) : null;
+    const years = extractYears(titleNorm);
+    if (expectedYear && years.length) {
+      if (item.isSeries) {
+        if (years.every(function (y) { return y < expectedYear - 1; })) return { ok: false, score: 0 };
+        if (season === 1 && years.every(function (y) { return y > expectedYear + 2; })) return { ok: false, score: 0 };
+        if (years.some(function (y) { return Math.abs(y - expectedYear) <= 1; })) score += 25;
+      } else {
+        if (years.indexOf(expectedYear) >= 0) score += 30;
+        else if (years.some(function (y) { return Math.abs(y - expectedYear) === 1; })) score += 15;
+        else return { ok: false, score: 0 };
+      }
+    }
+
+    const parsed = extractSeasonAndEpisode(titleNorm);
+    if (item.isSeries) {
+      if (!setEqualsSingle(parsed.episodes, Number(episode))) return { ok: false, score: 0 };
+      score += 100;
+      if (parsed.seasons.size > 0) {
+        if (!setEqualsSingle(parsed.seasons, Number(season))) return { ok: false, score: 0 };
+        score += 60;
+      } else {
+        if (Number(season) !== 1) return { ok: false, score: 0 };
+        score += 15;
+      }
+    } else {
+      if (parsed.episodes.size > 0 || parsed.seasons.size > 0) return { ok: false, score: 0 };
+      if (dur > 0 && dur <= 4560 && titleNorm.indexOf('фильм') < 0 && titleNorm.indexOf('hd') < 0) score -= 30;
+    }
+
+    if (catNorm.indexOf('фильм') >= 0 || catNorm.indexOf('сериал') >= 0) score += 20;
+    return { ok: true, score: score };
+  }
+
+  async function resolveRuTubeFallback(item, season, episode) {
+    const s = Number(season) || 1;
+    const e = Number(episode) || 1;
+    const yr = item.year && item.year !== '—' ? String(item.year).slice(0, 4) : '';
+    const queries = item.isSeries
+      ? [item.title + ' ' + s + ' сезон ' + e + ' серия', s === 1 ? (item.title + ' ' + e + ' серия') : '']
+      : [item.title + (yr ? ' ' + yr : '') + ' фильм', item.title + (yr ? ' ' + yr : '')];
+    const uniqQueries = [];
+    queries.forEach(function (q) { const t = cleanStr(q); if (t && uniqQueries.indexOf(t) < 0) uniqQueries.push(t); });
+
+    const candidates = [];
+    const seenIds = new Set();
+    for (let qi = 0; qi < uniqQueries.length; qi++) {
+      try {
+        const sr = await window.KSBridge.fetchJson('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(uniqQueries[qi]) + '&format=json', {
+          headers: { 'User-Agent': MOBILE_UA },
+          timeoutMs: 10000
+        });
+        const list = sr.ok && sr.data && Array.isArray(sr.data.results) ? sr.data.results : [];
+        list.forEach(function (x) {
+          if (!x || !x.id || !x.title || seenIds.has(x.id)) return;
+          seenIds.add(x.id);
+          const cand = {
+            id: x.id,
+            title: x.title,
+            duration: Number(x.duration) || 0,
+            author: x.author && x.author.name ? x.author.name : '',
+            category: x.category && x.category.name ? x.category.name : '',
+            description: x.description || ''
+          };
+          const verdict = isJunkRuTubeCandidate(cand, item, s, e);
+          if (verdict.ok) candidates.push({ cand: cand, score: verdict.score });
+        });
+      } catch (_e) {}
+    }
+    candidates.sort(function (a, b) { return b.score - a.score || b.cand.duration - a.cand.duration; });
+
+    for (let i = 0; i < Math.min(5, candidates.length); i++) {
+      const cid = candidates[i].cand.id;
+      try {
+        const pr = await window.KSBridge.fetchJson('https://rutube.ru/api/play/options/' + cid + '/?format=json&no_404=true', {
+          headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://rutube.ru/' },
+          timeoutMs: 8000
+        });
+        if (!pr.ok || !pr.data) continue;
+        const d = pr.data;
+        if (d.acl_access && d.acl_access.allowed === false) continue;
+        if (d.drm_info) continue;
+        if (d.detail) {
+          const dt = norm(d.detail.type);
+          const dn = norm(d.detail.name);
+          if (dt.indexOf('subscription') >= 0 || dn.indexOf('подписк') >= 0 || dn.indexOf('premier') >= 0) continue;
+        }
+        const bal = d.video_balancer;
+        const hls = bal && (bal.m3u8 || bal.hls);
+        if (hls && /^https?:\/\//i.test(hls) && await verifyHls(hls)) {
+          return { url: hls, sourceName: 'RuTube (HLS)', isHls: true };
+        }
+      } catch (_e) {}
     }
     return null;
   }
 
   async function resolveStream(item, season, episode, plan) {
+    const kpId = item.kpId || extractKinopoiskIdFromPoster(item.posterURL);
     if (!item.isSeries) {
-      if (item.kpId) {
-        try { return await resolveDatavex(item.kpId, false, 1, 1); } catch (_e) {}
+      if (kpId) {
+        const res = await resolveByKinopoisk(kpId, false, 1, 1, item);
+        if (res) return res;
       }
       const rt = await resolveRuTubeFallback(item, 1, 1);
       if (rt) return rt;
-      throw new Error(item.kpId ? 'Не удалось загрузить поток для этого фильма. Попробуйте ещё раз.' : 'Для этого фильма не указан источник.');
+      throw new Error(kpId ? 'Не удалось загрузить поток для этого фильма. Попробуйте ещё раз.' : 'Для этого фильма не указан источник.');
     }
     const isAnime = item.isAnime || /^(anilibria_|shiki_|builtin_a)/.test(String(item.normalizedKey || ''));
     if (isAnime) {
@@ -920,14 +1736,15 @@
         const yk = await resolveYummyKodik(item, season, episode);
         if (yk) return yk;
       } catch (_e) {}
-      const animeKp = item.kpId || extractKinopoiskIdFromPoster(item.posterURL);
-      if (animeKp) {
-        try { return await resolveDatavex(animeKp, true, season, episode); } catch (_e) {}
+      if (kpId) {
+        const res = await resolveByKinopoisk(kpId, true, season, episode, item);
+        if (res) return res;
       }
       throw new Error('Не удалось найти серию ' + episode + '. Проверьте подключение к интернету и попробуйте ещё раз.');
     }
-    if (item.kpId) {
-      try { return await resolveDatavex(item.kpId, true, season, episode); } catch (_e) {}
+    if (kpId) {
+      const res = await resolveByKinopoisk(kpId, true, season, episode, item);
+      if (res) return res;
     }
     const rtSeries = await resolveRuTubeFallback(item, season, episode);
     if (rtSeries) return rtSeries;
@@ -988,7 +1805,14 @@
       extractDatavexSeasonsJson: extractDatavexSeasonsJson,
       mapAniLibriaRelease: mapAniLibriaRelease,
       decodeEscapes: decodeEscapes,
-      findEpisode: findEpisode
+      findEpisode: findEpisode,
+      parseTurboPayload: parseTurboPayload,
+      parseTurboQualities: parseTurboQualities,
+      parseVeoveoConfig: parseVeoveoConfig,
+      matchRuTubeTitle: matchRuTubeTitle,
+      extractSeasonAndEpisode: extractSeasonAndEpisode,
+      containsEpisodeRange: containsEpisodeRange,
+      isJunkRuTubeCandidate: isJunkRuTubeCandidate
     }
   };
 })();

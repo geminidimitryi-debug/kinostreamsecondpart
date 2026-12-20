@@ -1007,8 +1007,13 @@
       play.hls = hls;
       hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
         if (player !== play) return;
+        ensureRussianAudioTrack(play);
         applyQualityPreference(play);
         renderQualityMenu(play);
+      });
+      hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, function () {
+        if (player !== play) return;
+        ensureRussianAudioTrack(play);
       });
       hls.on(window.Hls.Events.LEVEL_SWITCHED, function () {
         if (player !== play) return;
@@ -1034,6 +1039,7 @@
       video.src = url;
     } else {
       video.src = url;
+      renderQualityMenu(play);
     }
 
     clearTimeout(play.loadGuard);
@@ -1191,6 +1197,44 @@
       return;
     }
     updatePlayPauseUi();
+  }
+
+  function isRussianAudioName(name) {
+    const s = String(name || '');
+    if (!s) return false;
+    if (/\((?:eng|en|ukr|ua|de|fr|es|it|jp|ja)\)/i.test(s)) return false;
+    if (/\b(?:eng|english|original)\b/i.test(s) && !/[а-яё]/i.test(s)) return false;
+    if (/оригинал\s*\(eng\)/i.test(s)) return false;
+    if (/\((?:rus|ru)\)|\bрус\b|\bдубл|\bмногогол|\bдвухгол|\bодногол|\bзакадр/i.test(s)) return true;
+    if (/\b(?:lostfilm|hdrezka|rezka|fox|jaskier|newstudio|alexfilm|baibako|coldfilm|tvshows|kurazh|redheadsound|rhs|пифагор|невал|мосфильм)\b/i.test(s)) return true;
+    return /[а-яё]/i.test(s) && !/\bоригинал\b/i.test(s);
+  }
+
+  function ensureRussianAudioTrack(play) {
+    if (!play || !play.hls || !Array.isArray(play.hls.audioTracks) || play.hls.audioTracks.length <= 1) return;
+    if (play._audioAutoPicked) return;
+    const tracks = play.hls.audioTracks;
+    const cur = tracks[play.hls.audioTrack] || null;
+    const curLabel = cur ? (cur.name || cur.lang || '') : '';
+    if (cur && (isRussianAudioName(curLabel) || /^ru/i.test(String(cur.lang || '')))) {
+      play._audioAutoPicked = true;
+      return;
+    }
+    let bestIdx = -1;
+    let bestScore = -1;
+    tracks.forEach(function (t, idx) {
+      const lbl = String((t && t.name) || '') + ' ' + String((t && t.lang) || '');
+      const low = lbl.toLowerCase();
+      let score = 0;
+      if (isRussianAudioName(lbl) || /^ru/i.test(String((t && t.lang) || ''))) score += 100;
+      if (low.indexOf('дубл') >= 0) score += 40;
+      else if (low.indexOf('многогол') >= 0 || low.indexOf('lostfilm') >= 0) score += 20;
+      if (score > bestScore) { bestScore = score; bestIdx = idx; }
+    });
+    if (bestIdx >= 0 && bestScore >= 100 && bestIdx !== play.hls.audioTrack) {
+      play.hls.audioTrack = bestIdx;
+    }
+    play._audioAutoPicked = true;
   }
 
   function getPreferredQuality() {

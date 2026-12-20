@@ -1,7 +1,7 @@
 // KinoStream для ПК — главный процесс Electron.
 // Окно приложения, IPC-прокси для сетевых запросов (обход CORS) и открытие внешних ссылок.
 
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, net } = require('electron');
 const path = require('path');
 
 // User-Agent мобильного Safari (iPhone). Его же использует Android-версия (HttpClientProvider.MOBILE_USER_AGENT).
@@ -78,7 +78,13 @@ ipcMain.handle('ks:fetch', async (_event, payload) => {
       signal: controller.signal
     };
     if (options.body !== undefined && options.body !== null) init.body = options.body;
-    const resp = await fetch(url, init);
+    let resp;
+    try {
+      resp = await fetch(url, init);
+    } catch (fetchErr) {
+      if (controller.signal.aborted || !net || typeof net.fetch !== 'function') throw fetchErr;
+      resp = await net.fetch(url, init);
+    }
     const text = await resp.text();
     const headers = {};
     resp.headers.forEach((value, key) => {
