@@ -111,14 +111,15 @@ struct MediaDetailView: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "play.fill")
-                if let latest = latestHistory {
+                if let latest = latestHistory,
+                   (!media.isSeries || latest.season == selectedSeasonNumber) {
                     if media.isSeries {
                         Text("Продолжить С\(latest.season) Э\(latest.episode) (\(latest.formattedTimecode))")
                     } else {
                         Text("Продолжить с \(latest.formattedTimecode)")
                     }
                 } else {
-                    Text(media.isSeries ? "Смотреть 1 сезон 1 серию" : "Смотреть фильм")
+                    Text(media.isSeries ? "Смотреть \(selectedSeasonNumber) сезон 1 серию" : "Смотреть фильм")
                 }
             }
             .font(.headline)
@@ -142,7 +143,9 @@ struct MediaDetailView: View {
                 ForEach(voiceovers) { vo in
                     Button(vo.name) {
                         selectedVoiceover = vo
-                        selectedSeasonNumber = vo.seasons.first?.id ?? 1
+                        if !vo.seasons.contains(where: { $0.id == selectedSeasonNumber }) {
+                            selectedSeasonNumber = vo.seasons.first?.id ?? 1
+                        }
                     }
                 }
             } label: {
@@ -174,12 +177,16 @@ struct MediaDetailView: View {
                             selectedSeasonNumber = season.id
                         } label: {
                             seasonChipLabel(season.id, isSelected: isSelected)
+                                .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                     }
                     relatedChipViews
                 }
+                .padding(.vertical, 4)
             }
+            .contentShape(Rectangle())
+            .zIndex(2)
 
             if let season = currentSeason {
                 VStack(spacing: 10) {
@@ -187,6 +194,8 @@ struct MediaDetailView: View {
                         episodeRow(season: season.id, episode: ep)
                     }
                 }
+                .id(season.id)
+                .zIndex(1)
             }
         }
     }
@@ -248,8 +257,9 @@ struct MediaDetailView: View {
             .padding(10)
             .background(KPTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.borderless)
     }
 
     @ViewBuilder
@@ -258,7 +268,8 @@ struct MediaDetailView: View {
             .font(.subheadline.weight(.bold))
             .foregroundStyle(isSelected ? .black : .white)
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.vertical, 10)
+            .frame(minHeight: 38)
 
         if isSelected {
             text
@@ -307,6 +318,8 @@ struct MediaDetailView: View {
     }
 
     private func loadVoiceovers() async {
+        let alreadyLoaded = !voiceovers.isEmpty
+        if alreadyLoaded { return }
         let list = await aggregator.fetchVoiceovers(for: media)
         voiceovers = list
 
@@ -327,14 +340,19 @@ struct MediaDetailView: View {
 
     private func startPrimaryPlayback() {
         guard let voiceover = selectedVoiceover else { return }
-        let targetSeason = latestHistory?.season ?? voiceover.seasons.first?.id ?? 1
-        let targetEpisodeNum = latestHistory?.episode ?? 1
-
+        if media.isSeries, let latest = latestHistory, latest.season == selectedSeasonNumber {
+            let seasonObj = voiceover.seasons.first(where: { $0.id == latest.season }) ?? voiceover.seasons.first
+            let episodeObj = seasonObj?.episodes.first(where: { $0.id == latest.episode }) ?? seasonObj?.episodes.first
+            if let season = seasonObj, let episode = episodeObj {
+                launchEpisode(season: season.id, episode: episode, resumeFrom: latest.lastPositionSeconds)
+                return
+            }
+        }
+        let targetSeason = media.isSeries ? selectedSeasonNumber : (voiceover.seasons.first?.id ?? 1)
         let seasonObj = voiceover.seasons.first(where: { $0.id == targetSeason }) ?? voiceover.seasons.first
-        let episodeObj = seasonObj?.episodes.first(where: { $0.id == targetEpisodeNum }) ?? seasonObj?.episodes.first
-
-        guard let season = seasonObj, let episode = episodeObj else { return }
-        launchEpisode(season: season.id, episode: episode, resumeFrom: latestHistory?.lastPositionSeconds ?? 0)
+        let resumeTime = media.isSeries ? 0 : (latestHistory?.lastPositionSeconds ?? 0)
+        guard let season = seasonObj, let episode = season.episodes.first else { return }
+        launchEpisode(season: season.id, episode: episode, resumeFrom: resumeTime)
     }
 
     private func launchEpisode(season: Int, episode: EpisodeOption, resumeFrom: Double) {

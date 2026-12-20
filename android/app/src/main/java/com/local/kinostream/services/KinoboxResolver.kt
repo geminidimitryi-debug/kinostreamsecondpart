@@ -18,13 +18,13 @@ data class KinoboxResolved(
     val sourceName: String,
     val pageUrl: String,
     val qualities: Map<String, String> = emptyMap(),
-    val isHls: Boolean = true
+    val isHls: Boolean = true,
+    val maxHeight: Int = 0
 )
 
 /**
- * Резервный резолвер через Kinobox-плееры (fbphdplay.top / api.kinobox.tv):
- * Veoveo (HLS, все сезоны и серии) и Turbo (MP4 с выбором качества).
- * Используется, когда прямой datavex/Collaps embed недоступен.
+ * Основной и резервный резолвер через Kinobox-плееры (fbphdplay.top / api.kinobox.tv):
+ * Veoveo (HLS до 1080p с русскими аудиодорожками, все сезоны и серии) и Turbo (MP4 с выбором качества).
  */
 object KinoboxResolver {
     private const val DESKTOP_UA =
@@ -48,6 +48,7 @@ object KinoboxResolver {
     private data class CachedEpisodes(val ts: Long, val episodes: JSONArray)
     private data class CachedPayload(val ts: Long, val payload: JSONObject)
     private data class TurboQuality(val label: String, val height: Int, val url: String)
+    private data class StreamProbe(val isHls: Boolean, val isMp4: Boolean, val maxHeight: Int, val hasRussianAudio: Boolean, val hasOnlyForeignAudio: Boolean)
 
     private val playersCache = ConcurrentHashMap<Int, CachedPlayers>()
     private val veoveoCache = ConcurrentHashMap<String, CachedEpisodes>()
@@ -60,16 +61,23 @@ object KinoboxResolver {
     private val turboQualityRegex = Regex("""\[(\d{3,4})p\]([^,\[]+)""", RegexOption.IGNORE_CASE)
     private val orSplitRegex = Regex("""\s+or\s+""", RegexOption.IGNORE_CASE)
     private val digitsRegex = Regex("""(\d+)""")
-    private val sxeTitleRegex = Regex("""^S\d+E\d+\s*-\s*(.+)$""", RegexOption.IGNORE_CASE)
+    private val resolutionRegex = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
+    private val audioNameRegex = Regex("""TYPE=AUDIO[^\n]*NAME="([^"]+)"""", RegexOption.IGNORE_CASE)
 
-    private fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<Int, String>? {
+    private fun httpGet(url: String, headers: Map<String, String> = emptyMap(), maxBytes: Long = 2_000_000L): Pair<Int, String>? {
         return runCatching {
             val builder = Request.Builder().url(url).header("User-Agent", DESKTOP_UA)
             headers.forEach { (key, value) ->
                 if (key.isNotBlank() && value.isNotBlank()) builder.header(key, value)
             }
             client.newCall(builder.build()).execute().use { resp ->
-                resp.code to (resp.body?.string() ?: "")
+                val src = resp.body?.source() ?: return@use resp.code to ""
+                val buf = okio.Buffer()
+                while (buf.size < maxBytes) {
+                    val read = src.read(buf, minOf(8192L, maxBytes - buf.size))
+                    if (read == -1L) break
+                }
+                resp.code to String(buf.readByteArray(), Charsets.UTF_8)
             }
         }.getOrNull()
     }
@@ -84,7 +92,8 @@ object KinoboxResolver {
             val sep = if (base.contains("?")) "&" else "?"
             val res = httpGet(
                 base + sep + "kinopoisk=" + kpId,
-                mapOf("Accept" to "application/json", "Referer" to "https://fbphdplay.top/")
+                mapOf("Accept" to "application/json", "Referer" to "https://fbphdplay.top/"),
+                maxBytes = 512_000L
             ) ?: continue
             if (res.first !in 200..299) continue
             val arr = runCatching { JSONObject(res.second).optJSONArray("data") }.getOrNull() ?: continue
@@ -164,7 +173,7 @@ object KinoboxResolver {
         veoveoCache[iframeUrl]?.let { cached ->
             if (now() - cached.ts < CACHE_TTL_MS) return cached.episodes
         }
-        val res = httpGet(iframeUrl, mapOf("Referer" to "https://fbphdplay.top/")) ?: return null
+        val res = httpGet(iframeUrl, mapOf("Referer" to "https://fbphdplay.top/"), maxBytes = 1_000_000L) ?: return null
         if (res.first !in 200..299 || res.second.isEmpty()) return null
         val cfg = parseVeoveoConfig(res.second) ?: return null
 
@@ -184,7 +193,7 @@ object KinoboxResolver {
         headers["Referer"] = "$origin/"
         headers["Origin"] = origin
         val epUrl = cfg.first + "/catalog-api/episodes?content-id=" + URLEncoder.encode(movieId, "UTF-8")
-        val epRes = httpGet(epUrl, headers) ?: return null
+        val epRes = httpGet(epUrl, headers, maxBytes = 4_000_000L) ?: return null
         if (epRes.first !in 200..299) return null
         val arr = runCatching { JSONArray(epRes.second) }.getOrNull() ?: return null
         if (arr.length() == 0) return null
@@ -199,18 +208,21 @@ object KinoboxResolver {
         if (Regex("""\((?:ukr|ua)\)|\bукр\b|\bбагатог""", RegexOption.IGNORE_CASE).containsMatchIn(s)) return -200
         if (Regex("""\((?:de|pt|es|fr|it|jp|ja|en|eng)\)""", RegexOption.IGNORE_CASE).containsMatchIn(s)) return -250
         if (Regex("""оригинал\s*\(eng\)""", RegexOption.IGNORE_CASE).containsMatchIn(low)) return -250
+        // В Veoveo мастер-плейлист со всеми русскими озвучками часто называется «Оригинал»
+        // (внутри #EXT-X-MEDIA:TYPE=AUDIO лежат «01. Дубляж (RUS)», «LostFilm (RUS)» и т.д.).
         if (low == "original" || low == "оригинал" || low == "default") {
-            return if (isForeign) 25 else 90
+            return if (isForeign) 150 else 160
         }
         var score = 0
         if (Regex("""\bдубляж\b|\bдублир|\(ru\)\s*dub|\bdub\b|пифагор|мосфильм|невафильм|rhs|red head sound""", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
             score += 200
         } else if (Regex("""\bmvo\b|многогол|lostfilm|tvshows|hdrezka|newstudio|jaskier|кубик""", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
-            score += 160
+            score += 170
         } else if (Regex("""\bdvo\b|двухгол|авторск|\bvo\b|одноголос""", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
             score += 120
         }
         if (Regex("""\(ru\)|\(rus\)|\bрус\b|[а-яё]""", RegexOption.IGNORE_CASE).containsMatchIn(s)) score += 60
+        if (low.contains("dvdrip") || low.contains("ts") || low.contains("camrip")) score -= 60
         return score
     }
 
@@ -248,12 +260,48 @@ object KinoboxResolver {
         return null
     }
 
-    private fun verifyHls(url: String): Boolean {
+    /**
+     * Безопасная проверка потока: читает НЕ БОЛЕЕ 64 КБ с заголовком Range.
+     * Раньше resp.body?.string() скачивал целиком 1.6 ГБ MP4 и ронял приложение с OOM!
+     */
+    private fun probeStream(url: String): StreamProbe? {
         val headers = StreamLinkResolver.defaultHeaders(url)
-        val res = httpGet(url, headers) ?: return false
-        if (res.first !in 200..299 && res.first != 206) return false
-        val body = res.second.trimStart()
-        return body.startsWith("#EXTM3U") || body.contains("#EXTM3U")
+        return runCatching {
+            val builder = Request.Builder().url(url).header("Range", "bytes=0-65535")
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            val probeClient = client.newBuilder().readTimeout(8, TimeUnit.SECONDS).build()
+            probeClient.newCall(builder.build()).execute().use { resp ->
+                if (resp.code !in 200..299 && resp.code != 206) return@use null
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                val src = resp.body?.source() ?: return@use null
+                val maxBytes = 65536L
+                val buf = okio.Buffer()
+                while (buf.size < maxBytes) {
+                    val read = src.read(buf, minOf(8192L, maxBytes - buf.size))
+                    if (read == -1L) break
+                }
+                val bytes = buf.readByteArray()
+                val isMp4Magic = bytes.size >= 8 &&
+                    bytes[4] == 'f'.code.toByte() &&
+                    bytes[5] == 't'.code.toByte() &&
+                    bytes[6] == 'y'.code.toByte() &&
+                    bytes[7] == 'p'.code.toByte()
+                if (isMp4Magic || ct.contains("video/mp4")) {
+                    return@use StreamProbe(isHls = false, isMp4 = true, maxHeight = 0, hasRussianAudio = true, hasOnlyForeignAudio = false)
+                }
+                val text = String(bytes, Charsets.UTF_8)
+                if (!text.contains("#EXTM3U")) return@use null
+                val maxH = resolutionRegex.findAll(text).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0
+                val audioNames = audioNameRegex.findAll(text).map { it.groupValues[1] }.toList()
+                val hasRu = audioNames.any { n ->
+                    val low = n.lowercase()
+                    low.contains("(rus)") || low.contains("(ru)") || low.contains("рус") ||
+                        low.contains("дубляж") || low.contains("многогол") || low.contains("авторск")
+                }
+                val onlyForeign = audioNames.isNotEmpty() && !hasRu
+                StreamProbe(isHls = true, isMp4 = false, maxHeight = maxH, hasRussianAudio = hasRu, hasOnlyForeignAudio = onlyForeign)
+            }
+        }.getOrNull()
     }
 
     private suspend fun resolveVeoveo(
@@ -266,28 +314,57 @@ object KinoboxResolver {
         val episodes = fetchVeoveoEpisodes(iframeUrl) ?: return null
         val ep = selectVeoveoEpisode(episodes, isSeries, season, episode) ?: return null
         val variants = ep.optJSONArray("episodeVariants") ?: return null
-        val list = mutableListOf<Triple<String, String, Int>>()
+        data class Cand(val title: String, val url: String, val nameScore: Int, val qualityHint: String)
+        val list = mutableListOf<Cand>()
+        val seenUrls = mutableSetOf<String>()
         for (i in 0 until variants.length()) {
             val v = variants.optJSONObject(i) ?: continue
             var url = v.optString("filepath").trim()
             if (url.isEmpty()) url = v.optString("m3u8MasterFilePath").trim()
             if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+            if (!seenUrls.add(url)) continue
             val title = v.optString("title").trim()
-            list.add(Triple(title, url, scoreRussianTrackName(title, isForeign)))
+            val qHint = v.optString("streamQuality").trim().lowercase()
+            var score = scoreRussianTrackName(title, isForeign)
+            if (url.lowercase().contains("m3u8")) score += 30
+            if (qHint.contains("1080") || qHint.contains("fhd") || qHint.contains("bdremux") || qHint.contains("bdrip")) score += 20
+            if (qHint.contains("dvdrip") || qHint.contains("cam")) score -= 40
+            list.add(Cand(title, url, score, qHint))
         }
-        list.sortByDescending { it.third }
-        for (item in list.take(3)) {
-            if (verifyHls(item.second)) {
-                val headers = StreamLinkResolver.defaultHeaders(item.second)
-                return KinoboxResolved(
-                    link = ResolvedStreamLink(item.second, headers),
-                    sourceName = "Veoveo (HLS)",
+        list.sortByDescending { it.nameScore }
+
+        var best: KinoboxResolved? = null
+        var bestRank = Int.MIN_VALUE
+        for (item in list.take(6)) {
+            val probe = probeStream(item.url) ?: continue
+            if (probe.hasOnlyForeignAudio && isForeign) continue
+            val headers = StreamLinkResolver.defaultHeaders(item.url)
+            val rank = when {
+                probe.isHls && probe.maxHeight >= 1000 -> 1000 + probe.maxHeight
+                probe.isHls && probe.maxHeight >= 700 -> 700 + probe.maxHeight
+                probe.isHls && probe.maxHeight > 0 -> 400 + probe.maxHeight
+                probe.isHls -> 500
+                probe.isMp4 -> 350
+                else -> 100
+            } + (if (probe.hasRussianAudio) 80 else 0) + item.nameScore.coerceIn(-100, 100) / 4
+
+            if (rank > bestRank) {
+                bestRank = rank
+                val qLabel = if (probe.maxHeight >= 1000) " 1080p" else if (probe.maxHeight >= 700) " 720p" else ""
+                best = KinoboxResolved(
+                    link = ResolvedStreamLink(item.url, headers),
+                    sourceName = if (probe.isHls) "Veoveo (HLS$qLabel)" else "Veoveo (MP4)",
                     pageUrl = iframeUrl,
-                    isHls = true
+                    isHls = probe.isHls,
+                    maxHeight = probe.maxHeight
                 )
+                // Если уже нашли 1080p HLS с русской озвучкой — дальше не ждём.
+                if (probe.isHls && probe.maxHeight >= 1000 && (!isForeign || probe.hasRussianAudio)) {
+                    break
+                }
             }
         }
-        return null
+        return best
     }
 
     private fun parseTurboPayload(html: String): JSONObject? {
@@ -335,7 +412,7 @@ object KinoboxResolver {
         turboCache[iframeUrl]?.let { cached ->
             if (now() - cached.ts < CACHE_TTL_MS) return cached.payload
         }
-        val res = httpGet(iframeUrl, mapOf("Referer" to "https://fbphdplay.top/")) ?: return null
+        val res = httpGet(iframeUrl, mapOf("Referer" to "https://fbphdplay.top/"), maxBytes = 2_000_000L) ?: return null
         if (res.first !in 200..299 || res.second.isEmpty()) return null
         val obj = parseTurboPayload(res.second) ?: return null
         if (!obj.has("file")) return null
@@ -371,10 +448,11 @@ object KinoboxResolver {
         qualities.forEach { qMap[it.label] = it.url }
         return KinoboxResolved(
             link = ResolvedStreamLink(top.url, headers),
-            sourceName = "Turbo (MP4)",
+            sourceName = "Turbo (MP4 ${top.label})",
             pageUrl = iframeUrl,
             qualities = qMap,
-            isHls = false
+            isHls = false,
+            maxHeight = top.height
         )
     }
 
@@ -446,31 +524,40 @@ object KinoboxResolver {
         return null
     }
 
-    suspend fun resolve(
+    suspend fun resolveAll(
         kpId: Int,
         isSeries: Boolean,
         season: Int,
         episode: Int,
         originalTitle: String = ""
-    ): KinoboxResolved? = withContext(Dispatchers.IO) {
+    ): List<KinoboxResolved> = withContext(Dispatchers.IO) {
         val players = fetchPlayers(kpId)
-        if (players.isEmpty()) return@withContext null
+        if (players.isEmpty()) return@withContext emptyList()
         val isForeign = originalTitle.any { it in 'a'..'z' || it in 'A'..'Z' }
+        val results = mutableListOf<KinoboxResolved>()
 
         val veoveo = players.firstOrNull { it.type.contains("veoveo", ignoreCase = true) }
         if (veoveo != null) {
             val res = runCatching {
                 resolveVeoveo(veoveo.iframeUrl, isSeries, season, episode, isForeign)
             }.getOrNull()
-            if (res != null) return@withContext res
+            if (res != null) results.add(res)
         }
         val turbo = players.firstOrNull { it.type.contains("turbo", ignoreCase = true) }
         if (turbo != null) {
             val res = runCatching {
                 resolveTurbo(turbo.iframeUrl, isSeries, season, episode, isForeign)
             }.getOrNull()
-            if (res != null) return@withContext res
+            if (res != null) results.add(res)
         }
-        null
+        results.sortedByDescending { (if (it.isHls) 10000 else 0) + it.maxHeight }
     }
+
+    suspend fun resolve(
+        kpId: Int,
+        isSeries: Boolean,
+        season: Int,
+        episode: Int,
+        originalTitle: String = ""
+    ): KinoboxResolved? = resolveAll(kpId, isSeries, season, episode, originalTitle).firstOrNull()
 }

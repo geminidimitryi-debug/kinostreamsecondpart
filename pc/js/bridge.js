@@ -19,6 +19,7 @@
         status: res.status || 0,
         url: res.url || url,
         text: res.text || '',
+        headers: res.headers || {},
         error: res.error || null
       };
     }
@@ -36,7 +37,9 @@
       if (options.body !== undefined && options.body !== null) init.body = options.body;
       const resp = await fetch(url, init);
       const text = await resp.text();
-      return { ok: resp.ok, status: resp.status, url: resp.url || url, text, error: null };
+      const headers = {};
+      resp.headers.forEach((v, k) => { headers[String(k).toLowerCase()] = v; });
+      return { ok: resp.ok, status: resp.status, url: resp.url || url, text, headers, error: null };
     } catch (e) {
       return { ok: false, status: 0, url, text: '', error: String((e && e.message) || e) };
     } finally {

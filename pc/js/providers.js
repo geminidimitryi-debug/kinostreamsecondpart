@@ -460,7 +460,7 @@
         'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8',
         'Referer': url
       },
-      timeoutMs: 10000
+      timeoutMs: 6000
     });
     if (res.ok && isValidCollapsHtml(res.text)) {
       collapsCooldownUntil = 0;
@@ -484,6 +484,7 @@
     const bases = collapsBases();
     let lastStatus = 0;
     let rateLimitedAll = true;
+    let consecutive422 = 0;
     for (let i = 0; i < bases.length; i++) {
       const url = buildCollapsUrl(bases[i], kpId, isSeries, season, episode);
       try {
@@ -492,7 +493,9 @@
         return html;
       } catch (e) {
         lastStatus = e.status || 0;
+        if (lastStatus === 422 || lastStatus === 429) consecutive422++;
         if (lastStatus !== 422 && lastStatus !== 429 && lastStatus !== 503) rateLimitedAll = false;
+        if (consecutive422 >= 2) break;
       }
     }
     if (rateLimitedAll && lastStatus) {
@@ -595,10 +598,10 @@
   async function verifyHls(url) {
     if (!url || !/^https?:\/\//i.test(url)) return false;
     const res = await window.KSBridge.fetchText(url, {
-      headers: { 'User-Agent': MOBILE_UA, 'Accept': '*/*' },
-      timeoutMs: 12000
+      headers: { 'User-Agent': MOBILE_UA, 'Accept': '*/*', 'Range': 'bytes=0-65535' },
+      timeoutMs: 10000
     });
-    return res.ok && /#EXTM3U/i.test(res.text.slice(0, 3000));
+    return (res.ok || res.status === 206) && /#EXTM3U/i.test(res.text.slice(0, 4096));
   }
 
   async function resolveCollapsFromHtml(html, isSeries, season, episode) {
@@ -847,9 +850,10 @@
     }
     let score = 0;
     if (/\bдубляж\b|\bдублир|\(ru\)\s*dub|\bdub\b|пифагор|мосфильм|невафильм|rhs|red head sound/i.test(low)) score += 200;
-    else if (/\bmvo\b|многогол|lostfilm|tvshows|hdrezka|newstudio|jaskier|кубик/i.test(low)) score += 160;
+    else if (/\bmvo\b|многогол|lostfilm|tvshows|hdrezka|newstudio|jaskier|кубик/i.test(low)) score += 170;
     else if (/\bdvo\b|двухгол|авторск|\bvo\b|одноголос/i.test(low)) score += 120;
     if (/\(ru\)|\(rus\)|\bрус\b|[а-яё]/i.test(s)) score += 60;
+    if (/dvdrip|camrip/i.test(low)) score -= 60;
     return score;
   }
 
@@ -883,25 +887,88 @@
     return found || null;
   }
 
+  async function probeVeoveoStream(url) {
+    if (!url || !/^https?:\/\//i.test(url)) return null;
+    const res = await window.KSBridge.fetchText(url, {
+      headers: { 'User-Agent': MOBILE_UA, 'Accept': '*/*', 'Range': 'bytes=0-65535' },
+      timeoutMs: 10000
+    });
+    if (!res.ok && res.status !== 206) return null;
+    const text = String(res.text || '');
+    const isHls = /#EXTM3U/i.test(text.slice(0, 4096));
+    const ct = res.headers && (res.headers['content-type'] || '') ? String(res.headers['content-type']).toLowerCase() : '';
+    if (!isHls) {
+      if (ct.indexOf('video/mp4') >= 0 || text.slice(4, 8) === 'ftyp') {
+        return { isHls: false, isMp4: true, maxHeight: 0, hasRu: true, onlyForeign: false };
+      }
+      return null;
+    }
+    let maxH = 0;
+    const resRe = /RESOLUTION=\d+x(\d+)/gi;
+    let m;
+    while ((m = resRe.exec(text)) !== null) {
+      const h = Number(m[1]) || 0;
+      if (h > maxH) maxH = h;
+    }
+    const audioNames = [];
+    const audRe = /TYPE=AUDIO[^\n]*NAME="([^"]+)"/gi;
+    while ((m = audRe.exec(text)) !== null) audioNames.push(String(m[1] || '').toLowerCase());
+    const hasRu = audioNames.some(function (n) {
+      return /\(rus\)|\(ru\)|рус|дубляж|многогол|авторск/i.test(n);
+    });
+    return { isHls: true, isMp4: false, maxHeight: maxH, hasRu: hasRu, onlyForeign: audioNames.length > 0 && !hasRu };
+  }
+
   async function resolveVeoveo(iframeUrl, isSeries, season, episode, item) {
     const episodes = await fetchVeoveoEpisodes(iframeUrl);
     if (!episodes) return null;
     const ep = selectVeoveoEpisode(episodes, isSeries, season, episode);
     if (!ep || !Array.isArray(ep.episodeVariants)) return null;
     const isForeign = !!(item && item.originalTitle && /[a-z]/i.test(item.originalTitle));
+    const seen = new Set();
     const variants = ep.episodeVariants
       .map(function (v) {
         const u = cleanStr(v && (v.filepath || v.m3u8MasterFilePath));
-        return u && /^https?:\/\//i.test(u) ? { title: cleanStr(v.title) || 'Озвучка', url: u, score: scoreRussianTrackName(v.title, isForeign) } : null;
+        if (!u || !/^https?:\/\//i.test(u) || seen.has(u)) return null;
+        seen.add(u);
+        const title = cleanStr(v.title) || 'Озвучка';
+        const qHint = cleanStr(v.streamQuality).toLowerCase();
+        let score = scoreRussianTrackName(title, isForeign);
+        if (/оригинал|original|default/i.test(title)) score = Math.max(score, 150);
+        if (/m3u8/i.test(u)) score += 30;
+        if (/1080|fhd|bdremux|bdrip/i.test(qHint)) score += 20;
+        if (/dvdrip|cam/i.test(qHint)) score -= 40;
+        return { title: title, url: u, score: score };
       })
       .filter(Boolean)
       .sort(function (a, b) { return b.score - a.score; });
-    for (let i = 0; i < Math.min(3, variants.length); i++) {
-      if (await verifyHls(variants[i].url)) {
-        return { url: variants[i].url, sourceName: 'Veoveo (HLS)', isHls: true };
+
+    let best = null;
+    let bestRank = -1e9;
+    for (let i = 0; i < Math.min(6, variants.length); i++) {
+      const probe = await probeVeoveoStream(variants[i].url);
+      if (!probe) continue;
+      if (probe.onlyForeign && isForeign) continue;
+      let rank = 100;
+      if (probe.isHls && probe.maxHeight >= 1000) rank = 1000 + probe.maxHeight;
+      else if (probe.isHls && probe.maxHeight >= 700) rank = 700 + probe.maxHeight;
+      else if (probe.isHls && probe.maxHeight > 0) rank = 400 + probe.maxHeight;
+      else if (probe.isHls) rank = 500;
+      else if (probe.isMp4) rank = 350;
+      if (probe.hasRu) rank += 80;
+      rank += Math.max(-100, Math.min(100, variants[i].score)) / 4;
+      if (rank > bestRank) {
+        bestRank = rank;
+        const qLabel = probe.maxHeight >= 1000 ? ' 1080p' : (probe.maxHeight >= 700 ? ' 720p' : '');
+        best = {
+          url: variants[i].url,
+          sourceName: probe.isHls ? ('Veoveo (HLS' + qLabel + ')') : 'Veoveo (MP4)',
+          isHls: probe.isHls
+        };
+        if (probe.isHls && probe.maxHeight >= 1000 && (!isForeign || probe.hasRu)) break;
       }
     }
-    return null;
+    return best;
   }
 
   function veoveoToSeasons(episodes) {

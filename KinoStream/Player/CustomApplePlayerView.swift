@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 import AVKit
 import Combine
@@ -376,24 +377,53 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
 
     private var masterStreamURL: URL?
     private var activeStreamHeaders: [String: String]?
+    private var usesMasterHLSVariants: Bool = false
+    private var hlsVariantMaxSizes: [String: CGSize] = [:]
+    private var selectedHLSMaxSize: CGSize = .zero
     private var pipController: AVPictureInPictureController?
     private var timeObserver: Any?
     private var cancellables = Set<AnyCancellable>()
     private var itemCancellables = Set<AnyCancellable>()
+    private var notificationObservers: [NSObjectProtocol] = []
     private var qualityFetchTask: Task<Void, Never>?
+    private var audioSelectionTask: Task<Void, Never>?
     private var pendingStartSeconds: Double = 0
     private var didFail = false
 
     override init() {
         super.init()
         configureAudioSession()
+        player.isMuted = false
+        player.volume = 1.0
+        setupAudioNotifications()
         setupTimeObserver()
+    }
+
+    private func setupAudioNotifications() {
+        let nc = NotificationCenter.default
+        let intObs = nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self,
+                  let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeVal),
+                  type == .ended else { return }
+            self.configureAudioSession()
+            if self.isPlaying {
+                self.player.playImmediately(atRate: self.playbackRate)
+            }
+        }
+        let actObs = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.configureAudioSession()
+        }
+        notificationObservers = [intObs, actObs]
     }
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .moviePlayback, options: [])
-        try? session.setActive(true)
+        try? session.setActive(true, options: [])
+        player.isMuted = false
+        player.volume = 1.0
     }
 
     func attach(to playerLayer: AVPlayerLayer) {
@@ -417,11 +447,16 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
 
     func loadWithQualities(masterURL: URL, explicitQualities: [StreamQualityOption], headers: [String: String]?, startTime: Double) {
         qualityFetchTask?.cancel()
+        audioSelectionTask?.cancel()
         masterStreamURL = masterURL
         activeStreamHeaders = headers
+        hlsVariantMaxSizes = [:]
+        selectedHLSMaxSize = .zero
         let pref = PlayerSettings.shared.preferredVideoQuality
 
+        // Явные отдельные URL (Turbo MP4, AniLibria, Kodik) — каждый файл уже содержит и видео, и аудио.
         if explicitQualities.count > 1 {
+            usesMasterHLSVariants = false
             canUseAutoQuality = false
             availableQualities = explicitQualities
             let chosen: StreamQualityOption
@@ -435,28 +470,58 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
             return
         }
 
+        // Для HLS master.m3u8 (Veoveo / Collaps / RuTube) НЕ переключаем URL на отдельный variant
+        // (index-v1.m3u8), т.к. аудиодорожки лежат отдельно в #EXT-X-MEDIA:TYPE=AUDIO.
+        // Вместо этого используем item.preferredMaximumResolution — звук и субтитры всегда сохраняются!
+        usesMasterHLSVariants = true
         canUseAutoQuality = true
         availableQualities = explicitQualities
         selectedQualityLabel = "Авто"
         load(url: masterURL, headers: headers, startTime: startTime)
 
-        // Разбираем HLS master.m3u8, чтобы достать реальные разрешения (1080p/720p/480p/360p)
         qualityFetchTask = Task { [weak self] in
             let parsed = await Self.fetchHLSVariants(from: masterURL, headers: headers)
             guard !Task.isCancelled, !parsed.isEmpty else { return }
             await MainActor.run {
                 guard let self, self.masterStreamURL == masterURL else { return }
-                self.availableQualities = parsed
+                self.availableQualities = parsed.map(\.option)
+                var sizes: [String: CGSize] = [:]
+                for entry in parsed {
+                    sizes[entry.option.label] = CGSize(width: entry.width, height: entry.height)
+                }
+                self.hlsVariantMaxSizes = sizes
                 let savedPref = PlayerSettings.shared.preferredVideoQuality
                 if savedPref != "auto", let targetH = Int(savedPref),
-                   let match = parsed.min(by: { abs($0.height - targetH) < abs($1.height - targetH) }) {
-                    self.selectQuality(match, savePreference: false)
+                   let match = parsed.min(by: { abs($0.option.height - targetH) < abs($1.option.height - targetH) }) {
+                    self.selectQuality(match.option, savePreference: false)
                 }
             }
         }
     }
 
     func selectQuality(_ option: StreamQualityOption?, savePreference: Bool = true) {
+        // Для HLS master.m3u8 переключаем разрешение через preferredMaximumResolution —
+        // без перезагрузки потока и БЕЗ потери отдельной аудиодорожки!
+        if usesMasterHLSVariants {
+            if let option {
+                selectedQualityLabel = option.label
+                if savePreference {
+                    PlayerSettings.shared.preferredVideoQuality = String(option.height)
+                }
+                let size = hlsVariantMaxSizes[option.label] ?? CGSize(width: max(option.height * 16 / 9, 1280), height: option.height)
+                selectedHLSMaxSize = size
+                player.currentItem?.preferredMaximumResolution = size
+            } else {
+                selectedQualityLabel = "Авто"
+                if savePreference {
+                    PlayerSettings.shared.preferredVideoQuality = "auto"
+                }
+                selectedHLSMaxSize = .zero
+                player.currentItem?.preferredMaximumResolution = .zero
+            }
+            return
+        }
+
         let resume = currentTime > 1 ? currentTime : pendingStartSeconds
         if let option {
             selectedQualityLabel = option.label
@@ -475,7 +540,13 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
         }
     }
 
-    private static func fetchHLSVariants(from masterURL: URL, headers: [String: String]?) async -> [StreamQualityOption] {
+    private struct ParsedHLSVariant {
+        let option: StreamQualityOption
+        let width: Int
+        let height: Int
+    }
+
+    private static func fetchHLSVariants(from masterURL: URL, headers: [String: String]?) async -> [ParsedHLSVariant] {
         var req = URLRequest(url: masterURL)
         req.timeoutInterval = 10
         headers?.forEach { k, v in req.setValue(v, forHTTPHeaderField: k) }
@@ -484,16 +555,22 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
               text.contains("#EXT-X-STREAM-INF") else { return [] }
 
         let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
-        var variants: [(height: Int, bandwidth: Int, url: URL)] = []
+        var variants: [(width: Int, height: Int, bandwidth: Int, url: URL)] = []
         var i = 0
         while i < lines.count {
             let line = lines[i]
             if line.hasPrefix("#EXT-X-STREAM-INF") {
+                var width = 0
                 var height = 0
                 var bandwidth = 0
-                if let resRange = line.range(of: #"RESOLUTION=\d+x(\d+)"#, options: .regularExpression) {
-                    let parts = String(line[resRange]).components(separatedBy: "x")
-                    if parts.count == 2 { height = Int(parts[1]) ?? 0 }
+                if let resRange = line.range(of: #"RESOLUTION=(\d+)x(\d+)"#, options: .regularExpression) {
+                    let parts = String(line[resRange])
+                        .replacingOccurrences(of: "RESOLUTION=", with: "")
+                        .components(separatedBy: "x")
+                    if parts.count == 2 {
+                        width = Int(parts[0]) ?? 0
+                        height = Int(parts[1]) ?? 0
+                    }
                 }
                 if let bwRange = line.range(of: #"BANDWIDTH=(\d+)"#, options: .regularExpression) {
                     let numStr = String(line[bwRange]).replacingOccurrences(of: "BANDWIDTH=", with: "")
@@ -502,7 +579,7 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
                 var j = i + 1
                 while j < lines.count && (lines[j].isEmpty || lines[j].hasPrefix("#")) { j += 1 }
                 if j < lines.count, let rel = URL(string: lines[j], relativeTo: masterURL)?.absoluteURL, height > 0 {
-                    variants.append((height, bandwidth, rel))
+                    variants.append((width > 0 ? width : height * 16 / 9, height, bandwidth, rel))
                 }
                 i = j + 1
             } else {
@@ -514,8 +591,49 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
             .sorted { $0.height != $1.height ? $0.height > $1.height : $0.bandwidth > $1.bandwidth }
             .compactMap { v in
                 guard seen.insert(v.height).inserted else { return nil }
-                return StreamQualityOption(label: "\(v.height)p", height: v.height, url: v.url)
+                return ParsedHLSVariant(
+                    option: StreamQualityOption(label: "\(v.height)p", height: v.height, url: v.url),
+                    width: v.width,
+                    height: v.height
+                )
             }
+    }
+
+    /// Автоматически выбираем русскую аудиодорожку (предпочитая AAC вместо AC3,
+    /// чтобы звук гарантированно работал на динамиках iPhone и по Bluetooth).
+    private func selectPreferredRussianAudio(in item: AVPlayerItem) {
+        audioSelectionTask?.cancel()
+        audioSelectionTask = Task { [weak item] in
+            guard let item else { return }
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible) else { return }
+            let options = group.options
+            guard options.count > 1 else { return }
+
+            func score(_ opt: AVMediaSelectionOption) -> Int {
+                let name = opt.displayName.lowercased()
+                let lang = (opt.extendedLanguageTag ?? "").lowercased()
+                let isRu = lang.hasPrefix("ru") ||
+                    name.contains("(rus)") || name.contains("(ru)") ||
+                    name.range(of: #"[а-яё]"#, options: .regularExpression) != nil
+                var s = 0
+                if name.contains("ukr") || name.contains("укр") || lang.hasPrefix("uk") { s -= 300 }
+                if name.contains("(eng)") || name.contains("(de)") || name.contains("(fr)") ||
+                    name.contains("(es)") || name.contains("(pt)") || name.contains("(it)") ||
+                    name.contains("(jp)") || name.contains("(ja)") || name.contains("оригинал") { s -= 250 }
+                if isRu { s += 200 }
+                if name.contains("дубляж") || name.contains("дублир") { s += 60 }
+                else if name.contains("многогол") || name.contains("lostfilm") || name.contains("tvshows") ||
+                    name.contains("jaskier") || name.contains("кубик") || name.contains("hdrezka") { s += 40 }
+                if name.contains("ac3") || name.contains("eac3") || name.contains("dts") { s -= 80 }
+                return s
+            }
+
+            guard let best = options.max(by: { score($0) < score($1) }), score(best) > 0 else { return }
+            await MainActor.run {
+                guard item.status != .failed else { return }
+                item.select(best, in: group)
+            }
+        }
     }
 
     func load(url: URL, headers: [String: String]?, startTime: Double) {
@@ -555,6 +673,9 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
         }
 
         let item = AVPlayerItem(asset: asset)
+        if usesMasterHLSVariants && selectedHLSMaxSize != .zero {
+            item.preferredMaximumResolution = selectedHLSMaxSize
+        }
 
         item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
@@ -567,10 +688,12 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
                     if dur.isFinite && dur > 0 {
                         self.duration = dur
                     }
+                    self.selectPreferredRussianAudio(in: item)
                     if self.pendingStartSeconds > 3 {
                         self.seek(to: self.pendingStartSeconds)
                         self.pendingStartSeconds = 0
                     }
+                    self.configureAudioSession()
                     self.player.playImmediately(atRate: self.playbackRate)
                     self.isPlaying = true
                 case .failed:
@@ -603,6 +726,7 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
             player.pause()
             isPlaying = false
         } else {
+            configureAudioSession()
             player.playImmediately(atRate: playbackRate)
             isPlaying = true
         }
@@ -644,6 +768,12 @@ final class NativePlayerController: NSObject, ObservableObject, AVPictureInPictu
     func cleanup() {
         qualityFetchTask?.cancel()
         qualityFetchTask = nil
+        audioSelectionTask?.cancel()
+        audioSelectionTask = nil
+        for obs in notificationObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        notificationObservers.removeAll()
         player.pause()
         if let observer = timeObserver {
             player.removeTimeObserver(observer)

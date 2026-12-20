@@ -113,6 +113,8 @@ enum AutoStreamResolver {
         pattern: #"(?<!\d)(19\d{2}|20[0-2]\d)(?!\d)"#
     )
 
+    private static var datavexCooldownUntil: TimeInterval = 0
+
     static func resolve(
         title: String,
         originalTitle: String,
@@ -128,13 +130,15 @@ enum AutoStreamResolver {
         kinopoiskId: Int? = nil
     ) async -> [ResolvedVideo] {
 
-        // 0. Проверяем персональный сайт для конкретного сериала (например, «Бесстыжие»)
-        if let customSiteVideo = await resolveTitleSiteOverride(
-            title: title,
-            originalTitle: originalTitle,
-            season: season,
-            episode: episode
-        ), !blockedIds.contains(customSiteVideo.id) {
+        // 0. Пользовательский шаблон из Настроек (если явно заменён пользователем)
+        let hasCustomUserTemplate = hasUserOverriddenTemplate(title: title, originalTitle: originalTitle)
+        if hasCustomUserTemplate,
+           let customSiteVideo = await resolveTitleSiteOverride(
+               title: title,
+               originalTitle: originalTitle,
+               season: season,
+               episode: episode
+           ), !blockedIds.contains(customSiteVideo.id) {
             return [customSiteVideo]
         }
 
@@ -187,10 +191,10 @@ enum AutoStreamResolver {
             }
         }
 
-        // 1.5. Прямой Kinopoisk-источник (для фильмов/сериалов с известным kpId)
+        // 1.5. Прямой Kinopoisk-источник: Collaps (если не в cooldown) + Kinobox (Veoveo 1080p HLS / Turbo MP4)
         if let kpId = kinopoiskId, preferredSource == .auto {
             let dxId = "dx_\(kpId)_\(season)_\(episode)"
-            if !blockedIds.contains(dxId) {
+            if !blockedIds.contains(dxId), Date().timeIntervalSince1970 >= datavexCooldownUntil {
                 let dxStr = isSeries
                     ? "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&season=\(season)&episode=\(episode)&sharing=false&fullscreenTitleOnly=true&noPreview=true"
                     : "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
@@ -209,34 +213,49 @@ enum AutoStreamResolver {
                             score: 450
                         )
                     ]
+                } else {
+                    datavexCooldownUntil = Date().timeIntervalSince1970 + 90
                 }
             }
 
-            // 1.6. Резерв: Kinobox-плееры (Veoveo HLS / Turbo MP4) — если datavex недоступен
-            let kbId = "kb_\(kpId)_\(season)_\(episode)"
-            if !blockedIds.contains(kbId),
-               let kb = await KinoboxResolver.resolve(
-                   kpId: kpId,
-                   isSeries: isSeries,
-                   season: season,
-                   episode: episode,
-                   originalTitle: originalTitle
-               ) {
-                let epLabel = isSeries ? " — С\(season) Э\(episode)" : ""
-                return [
-                    ResolvedVideo(
-                        id: kbId,
-                        sourceName: kb.sourceName,
-                        title: "\(title)\(epLabel)",
-                        durationSeconds: isSeries ? 2700 : 6600,
-                        embedURL: kb.pageUrl,
-                        directStreamURL: kb.link.url,
-                        streamHeaders: kb.link.headers,
-                        qualityOptions: kb.qualities,
-                        score: 440
-                    )
-                ]
+            // Kinobox-плееры (Veoveo до 1080p Full HD HLS с русскими озвучками + Turbo MP4)
+            let kbList = await KinoboxResolver.resolveAll(
+                kpId: kpId,
+                isSeries: isSeries,
+                season: season,
+                episode: episode,
+                originalTitle: originalTitle
+            )
+            let epLabel = isSeries ? " — С\(season) Э\(episode)" : ""
+            let mappedKB = kbList.enumerated().compactMap { idx, kb -> ResolvedVideo? in
+                let kbId = idx == 0 ? "kb_\(kpId)_\(season)_\(episode)" : "kb_\(kpId)_\(season)_\(episode)_\(idx)"
+                if blockedIds.contains(kbId) { return nil }
+                return ResolvedVideo(
+                    id: kbId,
+                    sourceName: kb.sourceName,
+                    title: "\(title)\(epLabel)",
+                    durationSeconds: isSeries ? 2700 : 6600,
+                    embedURL: kb.pageUrl,
+                    directStreamURL: kb.link.url,
+                    streamHeaders: kb.link.headers,
+                    qualityOptions: kb.qualities,
+                    score: 440 - idx
+                )
             }
+            if !mappedKB.isEmpty {
+                return mappedKB
+            }
+        }
+
+        // 1.7. Встроенный оверрайд для сериалов, если Kinobox/Collaps не сработали
+        if !hasCustomUserTemplate,
+           let customSiteVideo = await resolveTitleSiteOverride(
+               title: title,
+               originalTitle: originalTitle,
+               season: season,
+               episode: episode
+           ), !blockedIds.contains(customSiteVideo.id) {
+            return [customSiteVideo]
         }
 
         // 2. Поиск по RuTube и VK Видео
@@ -358,6 +377,18 @@ enum AutoStreamResolver {
 
     // MARK: - Персональный сайт для «Бесстыжих» и других сериалов
 
+    private static func hasUserOverriddenTemplate(title: String, originalTitle: String) -> Bool {
+        let combined = normalize("\(title) \(originalTitle)")
+        for rule in SourcesConfig.titleSiteOverrides {
+            guard rule.keywords.contains(where: { combined.contains(normalize($0)) }) else { continue }
+            guard !rule.excludedKeywords.contains(where: { combined.contains(normalize($0)) }) else { continue }
+            let eff = effectiveTemplate(for: rule)
+            let def = rule.urlTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !eff.isEmpty && eff != def
+        }
+        return false
+    }
+
     private static func resolveTitleSiteOverride(
         title: String,
         originalTitle: String,
@@ -373,6 +404,8 @@ enum AutoStreamResolver {
             let template = effectiveTemplate(for: rule)
             guard !template.isEmpty else { continue }
 
+            // 2. Главный оверрайд для сериалов, когда Kinobox/Collaps недоступны,
+            //    и пользователь задал свой шаблон или это не datavex-шаблон.
             return await buildOverrideVideo(
                 siteName: rule.siteName,
                 template: template,

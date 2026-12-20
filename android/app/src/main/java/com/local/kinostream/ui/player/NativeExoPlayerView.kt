@@ -79,8 +79,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -189,12 +191,27 @@ fun NativeExoPlayerView(
     val playPauseFocusRequester = remember { FocusRequester() }
     val rootFocusRequester = remember { FocusRequester() }
 
-    val okHttpFactory = remember(headers) {
-        val ua = headers?.get("User-Agent") ?: HttpClientProvider.MOBILE_USER_AGENT
+    val sanitizedHeaders = remember(headers) {
+        val clean = linkedMapOf<String, String>()
+        headers?.forEach { (rawK, rawV) ->
+            val k = rawK.trim()
+            val v = rawV.filter { ch -> ch.code in 0x20..0x7E }.trim()
+            if (k.isNotEmpty() && k.all { it.code in 0x21..0x7E && it != ':' } && v.isNotEmpty()) {
+                clean[k] = v
+            }
+        }
+        clean.toMap()
+    }
+    val headersKey = remember(sanitizedHeaders) {
+        sanitizedHeaders.entries.sortedBy { it.key }.joinToString("|") { "${it.key}=${it.value}" }
+    }
+
+    val okHttpFactory = remember(headersKey) {
+        val ua = sanitizedHeaders["User-Agent"] ?: HttpClientProvider.MOBILE_USER_AGENT
         val factory = OkHttpDataSource.Factory(HttpClientProvider.client)
             .setUserAgent(ua)
-        if (!headers.isNullOrEmpty()) {
-            factory.setDefaultRequestProperties(headers)
+        if (sanitizedHeaders.isNotEmpty()) {
+            factory.setDefaultRequestProperties(sanitizedHeaders)
         }
         factory
     }
@@ -202,6 +219,7 @@ fun NativeExoPlayerView(
     val trackSelector = remember(context) {
         DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
+                .setPreferredAudioLanguages("ru", "rus")
                 .setAllowVideoMixedMimeTypeAdaptiveness(true)
                 .setAllowVideoNonSeamlessAdaptiveness(true)
                 .build()
@@ -209,10 +227,60 @@ fun NativeExoPlayerView(
     }
 
     val exoPlayer = remember(okHttpFactory, trackSelector) {
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(okHttpFactory))
+            .setAudioAttributes(audioAttrs, true)
             .build()
+            .apply {
+                volume = 1f
+            }
+    }
+
+    var didPickRussianAudio by remember(url, episodeKey) { mutableStateOf(false) }
+
+    fun applyPreferredAudioTrack(groups: Tracks) {
+        if (didPickRussianAudio) return
+        data class AudCand(val groupIndex: Int, val trackIndex: Int, val score: Int)
+        val cands = mutableListOf<AudCand>()
+        for ((gIdx, group) in groups.groups.withIndex()) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (tIdx in 0 until group.length) {
+                if (!group.isTrackSupported(tIdx)) continue
+                val fmt = group.getTrackFormat(tIdx)
+                val label = (fmt.label.orEmpty() + " " + fmt.language.orEmpty()).lowercase()
+                val codec = fmt.sampleMimeType.orEmpty().lowercase()
+                var score = 0
+                val isRu = fmt.language?.lowercase()?.startsWith("ru") == true ||
+                    label.contains("(rus)") || label.contains("(ru)") ||
+                    Regex("[а-яё]").containsMatchIn(label)
+                if (label.contains("ukr") || label.contains("укр") || fmt.language?.lowercase()?.startsWith("uk") == true) score -= 300
+                if (label.contains("(eng)") || label.contains("(de)") || label.contains("(fr)") ||
+                    label.contains("(es)") || label.contains("(pt)") || label.contains("(it)") ||
+                    label.contains("(jp)") || label.contains("(ja)") || label.contains("оригинал")) score -= 250
+                if (isRu) score += 200
+                if (label.contains("дубляж") || label.contains("дублир")) score += 60
+                else if (label.contains("многогол") || label.contains("lostfilm") || label.contains("tvshows") ||
+                    label.contains("jaskier") || label.contains("кубик") || label.contains("hdrezka")) score += 40
+                if (label.contains("ac3") || label.contains("eac3") || codec.contains("ac3") || codec.contains("eac3")) score -= 80
+                cands.add(AudCand(gIdx, tIdx, score))
+            }
+        }
+        val best = cands.maxByOrNull { it.score }
+        if (best != null && best.score > 0) {
+            val tg = groups.groups.getOrNull(best.groupIndex)?.mediaTrackGroup
+            if (tg != null) {
+                trackSelector.parameters = trackSelector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    .addOverride(TrackSelectionOverride(tg, listOf(best.trackIndex)))
+                    .build()
+                didPickRussianAudio = true
+            }
+        }
     }
 
     fun applyHlsQualityPreference(groups: Tracks) {
@@ -293,6 +361,7 @@ fun NativeExoPlayerView(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                applyPreferredAudioTrack(tracks)
                 applyHlsQualityPreference(tracks)
             }
 
@@ -317,16 +386,29 @@ fun NativeExoPlayerView(
     LaunchedEffect(activeUrl, episodeKey, okHttpFactory) {
         isBuffering = true
         val resumeMs = pendingQualityResumeMs
-        val mediaItem = MediaItem.fromUri(Uri.parse(activeUrl))
-        exoPlayer.setMediaItem(mediaItem)
-        exoPlayer.prepare()
-        if (resumeMs != null && resumeMs > 0L) {
-            exoPlayer.seekTo(resumeMs)
-        } else if (startTimeSeconds > 3.0) {
-            exoPlayer.seekTo((startTimeSeconds * 1000.0).toLong())
+        runCatching {
+            val uri = Uri.parse(activeUrl)
+            val low = activeUrl.lowercase()
+            val itemBuilder = MediaItem.Builder().setUri(uri)
+            when {
+                low.contains(".m3u8") || low.contains("m3u8") || low.contains("/hls/") ->
+                    itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                low.substringBefore('?').endsWith(".mp4") ->
+                    itemBuilder.setMimeType(MimeTypes.VIDEO_MP4)
+            }
+            exoPlayer.setMediaItem(itemBuilder.build())
+            exoPlayer.prepare()
+            if (resumeMs != null && resumeMs > 0L) {
+                exoPlayer.seekTo(resumeMs)
+            } else if (startTimeSeconds.isFinite() && startTimeSeconds > 3.0) {
+                exoPlayer.seekTo((startTimeSeconds * 1000.0).toLong())
+            }
+            exoPlayer.setPlaybackSpeed(playbackRate)
+            exoPlayer.playWhenReady = true
+        }.onFailure {
+            isBuffering = false
+            latestOnPlaybackFailed()
         }
-        exoPlayer.setPlaybackSpeed(playbackRate)
-        exoPlayer.playWhenReady = true
         controlsHideNonce++
     }
 
@@ -606,14 +688,15 @@ fun NativeExoPlayerView(
                         .padding(horizontal = 22.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val maxDur = maxOf(duration.toFloat(), 1f)
+                    val maxDur = if (duration.isFinite() && duration > 1.0) duration.toFloat() else 1f
+                    val safeSlider = if (sliderValue.isFinite()) sliderValue.coerceIn(0f, maxDur) else 0f
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = formatPlayerTime(sliderValue.toDouble()),
+                            text = formatPlayerTime(safeSlider.toDouble()),
                             color = Color.White.copy(alpha = 0.88f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -622,13 +705,13 @@ fun NativeExoPlayerView(
                             // Полоска буферизации под ползунком
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(bufferedFraction)
+                                    .fillMaxWidth(if (bufferedFraction.isFinite()) bufferedFraction.coerceIn(0f, 1f) else 0f)
                                     .height(4.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(Color.White.copy(alpha = 0.35f))
                             )
                             Slider(
-                                value = sliderValue.coerceIn(0f, maxDur),
+                                value = safeSlider,
                                 onValueChange = {
                                     isDraggingSlider = true
                                     sliderValue = it
@@ -785,7 +868,7 @@ fun NativeExoPlayerView(
                                                     showQualityMenu = false
                                                     PlayerSettings.updatePreferredVideoQuality(opt.height.toString())
                                                     val grp = exoPlayer.currentTracks.groups.getOrNull(opt.groupIndex)?.mediaTrackGroup
-                                                    if (grp != null) {
+                                                    if (grp != null && opt.trackIndex in 0 until grp.length) {
                                                         trackSelector.parameters = trackSelector.buildUponParameters()
                                                             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                                                             .addOverride(TrackSelectionOverride(grp, listOf(opt.trackIndex)))

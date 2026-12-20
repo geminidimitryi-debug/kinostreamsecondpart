@@ -135,13 +135,21 @@ fun MediaDetailScreen(
 
     fun startPrimaryPlayback() {
         val vo = selectedVoiceover ?: return
-        val targetSeason = latestHistory?.season ?: vo.seasons.firstOrNull()?.id ?: 1
-        val targetEpisodeNum = latestHistory?.episode ?: 1
+        if (media.isSeries && latestHistory != null && latestHistory.season == selectedSeasonNumber) {
+            val seasonObj = vo.seasons.firstOrNull { it.id == latestHistory.season } ?: vo.seasons.firstOrNull()
+            val episodeObj = seasonObj?.episodes?.firstOrNull { it.id == latestHistory.episode }
+                ?: seasonObj?.episodes?.firstOrNull()
+            if (seasonObj != null && episodeObj != null) {
+                launchEpisode(seasonObj.id, episodeObj, latestHistory.lastPositionSeconds)
+                return
+            }
+        }
+        val targetSeason = if (media.isSeries) selectedSeasonNumber else (vo.seasons.firstOrNull()?.id ?: 1)
         val seasonObj = vo.seasons.firstOrNull { it.id == targetSeason } ?: vo.seasons.firstOrNull()
-        val episodeObj = seasonObj?.episodes?.firstOrNull { it.id == targetEpisodeNum }
-            ?: seasonObj?.episodes?.firstOrNull()
+        val episodeObj = seasonObj?.episodes?.firstOrNull()
+        val resumeSec = if (media.isSeries) 0.0 else (latestHistory?.lastPositionSeconds ?: 0.0)
         if (seasonObj != null && episodeObj != null) {
-            launchEpisode(seasonObj.id, episodeObj, latestHistory?.lastPositionSeconds ?: 0.0)
+            launchEpisode(seasonObj.id, episodeObj, resumeSec)
         }
     }
 
@@ -308,11 +316,11 @@ fun MediaDetailScreen(
             // 2. Главная кнопка запуска
             item(key = "play_button") {
                 val label = when {
-                    latestHistory != null && media.isSeries ->
+                    latestHistory != null && (!media.isSeries || latestHistory.season == selectedSeasonNumber) && media.isSeries ->
                         "Продолжить С${latestHistory.season} Э${latestHistory.episode} (${latestHistory.formattedTimecode})"
-                    latestHistory != null ->
+                    latestHistory != null && !media.isSeries ->
                         "Продолжить с ${latestHistory.formattedTimecode}"
-                    media.isSeries -> "Смотреть 1 сезон 1 серию"
+                    media.isSeries -> "Смотреть $selectedSeasonNumber сезон 1 серию"
                     else -> "Смотреть фильм"
                 }
 
@@ -418,7 +426,7 @@ fun MediaDetailScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(selectedVoiceover!!.seasons, key = { it.id }) { season ->
+                        items(selectedVoiceover?.seasons.orEmpty().distinctBy { it.id }, key = { it.id }) { season ->
                             val isSelected = season.id == selectedSeasonNumber
                             val shape = RoundedCornerShape(50)
                             var focused by remember { mutableStateOf(false) }
@@ -445,13 +453,13 @@ fun MediaDetailScreen(
                                 )
                             }
                         }
-                        items(relatedTitles, key = { "related_${it.normalizedKey}" }) { related ->
+                        items(relatedTitles.distinctBy { it.normalizedKey }, key = { "related_${it.normalizedKey}" }) { related ->
                             RelatedTitleChip(related) { onOpenRelated(related) }
                         }
                     }
                 }
 
-                val episodes = currentSeason?.episodes.orEmpty()
+                val episodes = currentSeason?.episodes.orEmpty().distinctBy { it.id }
                 val activeSeasonId = currentSeason?.id ?: 1
                 items(episodes, key = { "${activeSeasonId}_${it.id}" }) { ep ->
                     val key = "${media.normalizedKey}_s${activeSeasonId}_e${ep.id}"

@@ -410,6 +410,7 @@ struct AdBlockWebPlayerView: UIViewRepresentable {
 
                 v.setAttribute('playsinline', '');
                 v.setAttribute('webkit-playsinline', '');
+                try { v.muted = false; if (v.volume < 0.05) v.volume = 1.0; } catch (e) {}
 
                 if (enableSniff && window.__kpSendStream) {
                     const sourceEl = v.querySelector('source');

@@ -396,20 +396,22 @@ fun UniversalPlayerScreen(
 
         val kpId = extractKinopoiskId(request.media.normalizedKey, request.media.posterURL)
 
-        resolvedVideos = AutoStreamResolver.resolve(
-            title = request.media.title,
-            originalTitle = request.media.originalTitle,
-            year = request.media.year,
-            isSeries = request.media.isSeries,
-            isAnime = isAnime,
-            season = currentSeason,
-            episode = currentEpisode,
-            voiceover = currentVoiceoverName,
-            preferredSource = activeSourcePreference,
-            blockedIds = blocked,
-            normalizedKey = request.media.normalizedKey,
-            kinopoiskId = kpId
-        )
+        resolvedVideos = runCatching {
+            AutoStreamResolver.resolve(
+                title = request.media.title,
+                originalTitle = request.media.originalTitle,
+                year = request.media.year,
+                isSeries = request.media.isSeries,
+                isAnime = isAnime,
+                season = currentSeason,
+                episode = currentEpisode,
+                voiceover = currentVoiceoverName,
+                preferredSource = activeSourcePreference,
+                blockedIds = blocked,
+                normalizedKey = request.media.normalizedKey,
+                kinopoiskId = kpId
+            )
+        }.getOrElse { emptyList() }
         isResolving = false
         didCompleteInitialResolve = true
     }
@@ -437,7 +439,7 @@ fun UniversalPlayerScreen(
         }
 
         val resolved = withTimeoutOrNull(15_000L) {
-            StreamLinkResolver.resolve(target, currentSeason, currentEpisode)
+            runCatching { StreamLinkResolver.resolve(target, currentSeason, currentEpisode) }.getOrNull()
         }
         if (resolved != null && !failedPreResolvedURLs.contains(resolved.url)) {
             preResolvedStream = resolved
@@ -530,12 +532,21 @@ fun UniversalPlayerScreen(
                                 showBanner("Поток защищён сайтом, открываем веб-плеер")
                             }
                             activeVideo != null && activeVideo.directStreamURL == directUrl -> {
-                                val idx = resolvedVideos.indexOfFirst { it.id == activeVideo.id }
-                                if (idx >= 0) {
-                                    resolvedVideos = resolvedVideos.toMutableList().apply {
-                                        this[idx] = activeVideo.copy(directStreamURL = null)
+                                // Сначала пробуем следующий готовый прямой поток (например, Turbo MP4 после Veoveo)
+                                val nextDirectIdx = resolvedVideos.indices.firstOrNull {
+                                    it > selectedVideoIndex && !resolvedVideos[it].directStreamURL.isNullOrEmpty()
+                                }
+                                if (nextDirectIdx != null) {
+                                    selectedVideoIndex = nextDirectIdx
+                                    showBanner("Переключили на резервный источник (${resolvedVideos[nextDirectIdx].sourceName})")
+                                } else {
+                                    val idx = resolvedVideos.indexOfFirst { it.id == activeVideo.id }
+                                    if (idx >= 0) {
+                                        resolvedVideos = resolvedVideos.toMutableList().apply {
+                                            this[idx] = activeVideo.copy(directStreamURL = null)
+                                        }
+                                        showBanner("Поток не открылся, пробуем веб-плеер")
                                     }
-                                    showBanner("Поток не открылся, пробуем веб-плеер")
                                 }
                             }
                         }

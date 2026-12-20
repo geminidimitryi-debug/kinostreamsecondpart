@@ -83,8 +83,15 @@ fun HomeScreen(
     var selectedCategory by remember { mutableStateOf(HomeCategory.MOVIES) }
 
     val uniqueHistory = remember(rawHistory) {
-        val seen = mutableSetOf<String>()
-        rawHistory.filter { seen.add(it.normalizedMediaKey) }
+        val seenKeys = mutableSetOf<String>()
+        val seenTitles = mutableSetOf<String>()
+        rawHistory.filter { item ->
+            if (!seenKeys.add(item.normalizedMediaKey)) return@filter false
+            val title = item.title.lowercase().replace('ё', 'е').replace(Regex("\\s+"), " ").trim()
+            val year = item.year.trim()
+            if (title.isNotEmpty() && !seenTitles.add("$title|$year")) return@filter false
+            true
+        }
     }
 
     val currentShelves = SearchAggregator.shelves(selectedCategory)
@@ -745,7 +752,7 @@ private fun ContinueWatchingSection(
             contentPadding = PaddingValues(horizontal = horizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            items(entries, key = { it.contentKey }) { entry ->
+            items(entries.distinctBy { it.contentKey }, key = { it.contentKey }) { entry ->
                 var showMenu by remember { mutableStateOf(false) }
                 var focused by remember { mutableStateOf(false) }
 
@@ -897,7 +904,7 @@ private fun ShelfCarousel(
             contentPadding = PaddingValues(horizontal = horizontalPad),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(shelf.items, key = { it.id }) { item ->
+            items(shelf.items.distinctBy { it.id }, key = { it.id }) { item ->
                 Column(
                     modifier = Modifier
                         .width(cardWidth)

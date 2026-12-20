@@ -318,10 +318,10 @@ object StreamLinkResolver {
             uri.getQueryParameter("episode")?.toIntOrNull()?.takeIf { it > 0 }?.let { targetEpisode = it }
         }
 
-        // api.datavex.ws периодически отвечает 422/429/5xx с пустым телом при нагрузке —
-        // делаем несколько попыток с короткой паузой, чтобы не терять источник.
+        // api.datavex.ws отвечает 422 при недоступности — сразу сдаёмся и отдаём управление Kinobox (Veoveo 1080p HLS),
+        // чтобы пользователь не ждал лишние секунды.
         var raw = ""
-        for (attempt in 0 until 3) {
+        for (attempt in 0 until 2) {
             val req = Request.Builder()
                 .url(embedURL)
                 .header("User-Agent", MOBILE_USER_AGENT)
@@ -330,12 +330,16 @@ object StreamLinkResolver {
                 .build()
 
             val result = runCatching {
-                HttpClientProvider.client.newCall(req).execute().use { resp ->
-                    val code = resp.code
-                    if (code !in 200..299) return@use code to ""
-                    val bytes = resp.body?.bytes() ?: return@use code to ""
-                    code to decodeBody(bytes, resp.header("Content-Type"))
-                }
+                HttpClientProvider.client.newBuilder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(6, TimeUnit.SECONDS)
+                    .build()
+                    .newCall(req).execute().use { resp ->
+                        val code = resp.code
+                        if (code !in 200..299) return@use code to ""
+                        val bytes = resp.body?.bytes() ?: return@use code to ""
+                        code to decodeBody(bytes, resp.header("Content-Type"))
+                    }
             }.getOrNull()
 
             if (result != null) {
@@ -344,12 +348,12 @@ object StreamLinkResolver {
                     raw = body
                     break
                 }
-                val retryable = code == 422 || code == 429 || code == 408 || code in 500..599
+                val retryable = code == 429 || code == 408 || code in 500..599
                 if (!retryable) break
             }
-            if (attempt < 2) {
+            if (attempt < 1) {
                 try {
-                    Thread.sleep(300L * (attempt + 1))
+                    Thread.sleep(250L)
                 } catch (_: InterruptedException) {
                     break
                 }

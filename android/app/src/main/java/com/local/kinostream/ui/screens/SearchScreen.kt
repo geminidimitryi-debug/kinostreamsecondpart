@@ -384,7 +384,7 @@ fun SearchScreen(
                             }
                         }
 
-                        items(filteredResults, key = { it.id }) { item ->
+                        items(filteredResults.distinctBy { it.id }, key = { it.id }) { item ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

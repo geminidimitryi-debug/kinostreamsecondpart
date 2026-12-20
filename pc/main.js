@@ -85,11 +85,39 @@ ipcMain.handle('ks:fetch', async (_event, payload) => {
       if (controller.signal.aborted || !net || typeof net.fetch !== 'function') throw fetchErr;
       resp = await net.fetch(url, init);
     }
-    const text = await resp.text();
     const headers = {};
     resp.headers.forEach((value, key) => {
       headers[String(key).toLowerCase()] = value;
     });
+    const reqRange = options.headers && (options.headers.Range || options.headers.range);
+    let text = '';
+    if (reqRange && resp.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let total = 0;
+      const maxBytes = 65536;
+      try {
+        while (total < maxBytes) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          chunks.push(value);
+          total += value.byteLength;
+        }
+      } finally {
+        try { await reader.cancel(); } catch (_e) {}
+      }
+      const merged = new Uint8Array(Math.min(total, maxBytes));
+      let offset = 0;
+      for (const ch of chunks) {
+        const take = Math.min(ch.byteLength, merged.byteLength - offset);
+        if (take <= 0) break;
+        merged.set(ch.subarray(0, take), offset);
+        offset += take;
+      }
+      text = new TextDecoder('utf-8', { fatal: false }).decode(merged);
+    } else {
+      text = await resp.text();
+    }
     return { ok: resp.ok, status: resp.status, url: resp.url || url, text, headers, error: null };
   } catch (err) {
     const aborted = err && (err.name === 'AbortError' || /aborted/i.test(String(err.message || '')));

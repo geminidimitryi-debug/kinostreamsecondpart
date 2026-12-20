@@ -329,6 +329,7 @@ fun AdBlockWebPlayerView(
                     const v = document.querySelector('video');
                     if (!v) { scanPerformanceForHLS(); return; }
                     v.setAttribute('playsinline', '');
+                    try { v.muted = false; if (v.volume < 0.05) v.volume = 1.0; } catch (e) {}
                     if (enableSniff && window.__kpSendStream) {
                         const sourceEl = v.querySelector('source');
                         const src = v.currentSrc || v.src || (sourceEl ? sourceEl.src : '') || '';
@@ -382,7 +383,15 @@ fun AdBlockWebPlayerView(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.destroy()
+            runCatching {
+                webViewRef?.apply {
+                    stopLoading()
+                    removeJavascriptInterface("KinoAndroidBridge")
+                    loadUrl("about:blank")
+                    removeAllViews()
+                    destroy()
+                }
+            }
             webViewRef = null
         }
     }
@@ -439,62 +448,82 @@ fun AdBlockWebPlayerView(
 
     AndroidView(
         factory = { ctx ->
-            WebView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setBackgroundColor(android.graphics.Color.BLACK)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                settings.userAgentString = HttpClientProvider.MOBILE_USER_AGENT
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-                addJavascriptInterface(bridge, "KinoAndroidBridge")
-                webChromeClient = WebChromeClient()
-                webViewClient = object : WebViewClient() {
-                    private val adDomains = listOf(
-                        "doubleclick.net", "googlesyndication.com", "adservice.google",
-                        "yandex.ru/ads", "an.yandex.ru", "popads.net", "exoclick.com"
+            runCatching {
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
                     )
-
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): WebResourceResponse? {
-                        val u = request?.url?.toString()?.lowercase().orEmpty()
-                        if (adDomains.any { u.contains(it) }) {
-                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                        }
-                        return super.shouldInterceptRequest(view, request)
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.setSupportMultipleWindows(false)
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    settings.userAgentString = HttpClientProvider.MOBILE_USER_AGENT
+                    runCatching {
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     }
 
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        if (snifferScript.isNotEmpty()) {
-                            view?.evaluateJavascript(snifferScript, null)
-                        }
-                    }
+                    addJavascriptInterface(bridge, "KinoAndroidBridge")
+                    webChromeClient = WebChromeClient()
+                    webViewClient = object : WebViewClient() {
+                        private val adDomains = listOf(
+                            "doubleclick.net", "googlesyndication.com", "adservice.google",
+                            "yandex.ru/ads", "an.yandex.ru", "popads.net", "exoclick.com"
+                        )
 
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        if (snifferScript.isNotEmpty()) {
-                            view?.evaluateJavascript(snifferScript, null)
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val u = request?.url?.toString().orEmpty()
+                            val low = u.lowercase()
+                            if (!low.startsWith("http://") && !low.startsWith("https://")) return true
+                            if (adDomains.any { low.contains(it) }) return true
+                            return false
                         }
-                        view?.evaluateJavascript(endScript, null)
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val u = request?.url?.toString()?.lowercase().orEmpty()
+                            if (adDomains.any { u.contains(it) }) {
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            if (snifferScript.isNotEmpty()) {
+                                view?.evaluateJavascript(snifferScript, null)
+                            }
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            if (snifferScript.isNotEmpty()) {
+                                view?.evaluateJavascript(snifferScript, null)
+                            }
+                            view?.evaluateJavascript(endScript, null)
+                        }
                     }
+                    tag = preparedUrl
+                    loadUrl(preparedUrl)
+                    webViewRef = this
                 }
-                loadUrl(preparedUrl)
-                webViewRef = this
+            }.getOrElse {
+                android.view.View(ctx).apply { setBackgroundColor(android.graphics.Color.BLACK) }
             }
         },
         update = { view ->
-            if (view.tag != preparedUrl) {
+            if (view is WebView && view.tag != preparedUrl) {
                 view.tag = preparedUrl
-                view.loadUrl(preparedUrl)
+                runCatching { view.loadUrl(preparedUrl) }
             }
         },
         modifier = modifier

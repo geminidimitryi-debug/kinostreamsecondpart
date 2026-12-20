@@ -266,19 +266,28 @@ struct UniversalPlayerView: View {
                             showTemporaryBanner("Поток защищён сайтом, открываем веб-плеер")
                         } else if let video = activeVideo,
                                   video.directStreamURL == directURL,
-                                  let idx = resolvedVideos.firstIndex(where: { $0.id == video.id }) {
-                            // Прямой HLS не открылся в AVPlayer — оставляем то же видео,
-                            // но без directStreamURL, чтобы открылся веб-плеер с embed-страницей.
-                            resolvedVideos[idx] = ResolvedVideo(
-                                id: video.id,
-                                sourceName: video.sourceName,
-                                title: video.title,
-                                durationSeconds: video.durationSeconds,
-                                embedURL: video.embedURL,
-                                directStreamURL: nil,
-                                score: video.score
-                            )
-                            showTemporaryBanner("Поток не открылся, пробуем веб-плеер")
+                                  // Сначала пробуем следующий прямой поток — например, Turbo MP4 после Veoveo HLS
+        let idx = resolvedVideos.firstIndex(where: { $0.id == video.id }) {
+                            // Сначала пробуем следующий прямой поток (например, Turbo MP4 после Veoveo HLS)
+                            if let nextDirectIdx = resolvedVideos.indices.first(where: {
+                                $0 > selectedVideoIndex && resolvedVideos[$0].directStreamURL != nil
+                            }) {
+                                selectedVideoIndex = nextDirectIdx
+                                showTemporaryBanner("Переключили на резервный источник (\(resolvedVideos[nextDirectIdx].sourceName))")
+                            } else {
+                                // Прямой HLS не открылся в AVPlayer — оставляем то же видео,
+                                // но без directStreamURL, чтобы открылся веб-плеер с embed-страницей.
+                                resolvedVideos[idx] = ResolvedVideo(
+                                    id: video.id,
+                                    sourceName: video.sourceName,
+                                    title: video.title,
+                                    durationSeconds: video.durationSeconds,
+                                    embedURL: video.embedURL,
+                                    directStreamURL: nil,
+                                    score: video.score
+                                )
+                                showTemporaryBanner("Поток не открылся, пробуем веб-плеер")
+                            }
                         }
                     },
                     onSwitchVoiceover: { switchVoiceover(to: $0) },

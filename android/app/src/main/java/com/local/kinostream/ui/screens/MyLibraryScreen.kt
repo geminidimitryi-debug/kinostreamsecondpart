@@ -111,7 +111,7 @@ fun MyLibraryScreen(
                 contentPadding = PaddingValues(start = hPad, end = hPad, bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(history, key = { it.contentKey }) { item ->
+                items(history.distinctBy { it.contentKey }, key = { it.contentKey }) { item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -105,6 +105,21 @@ object AutoStreamResolver {
         data object Unavailable : RuTubeVerifyResult
     }
 
+    @Volatile
+    private var datavexCooldownUntilMs: Long = 0L
+
+    private fun hasUserOverriddenTemplate(title: String, originalTitle: String): Boolean {
+        val combined = normalize("$title $originalTitle")
+        for (rule in SourcesConfig.titleSiteOverrides) {
+            if (!rule.keywords.any { combined.contains(normalize(it)) }) continue
+            if (rule.excludedKeywords.any { combined.contains(normalize(it)) }) continue
+            val eff = effectiveTemplate(rule)
+            val def = rule.urlTemplate.trim()
+            return eff.isNotEmpty() && eff != def
+        }
+        return false
+    }
+
     suspend fun resolve(
         title: String,
         originalTitle: String,
@@ -119,25 +134,20 @@ object AutoStreamResolver {
         normalizedKey: String = "",
         kinopoiskId: Int? = null
     ): List<ResolvedVideo> = withContext(Dispatchers.IO) {
-        // 0. Персональный сайт-оверрайд (Бесстыжие, Декстер, Слово пацана)
-        resolveTitleSiteOverride(title, originalTitle, season, episode)?.let { override ->
-            if (!blockedIds.contains(override.id)) {
-                if (override.directStreamURL != null) {
-                    return@withContext listOf(override)
-                }
-                val resolved = withTimeoutOrNull(12_000L) {
-                    StreamLinkResolver.resolve(override.embedURL, season = season, episode = episode)
-                }
-                if (resolved != null) {
-                    return@withContext listOf(
-                        override.copy(
-                            directStreamURL = resolved.url,
-                            streamHeaders = resolved.headers
+        // 0. Пользовательский шаблон из Настроек (если явно изменён)
+        val hasCustomUserTemplate = hasUserOverriddenTemplate(title, originalTitle)
+        if (hasCustomUserTemplate) {
+            resolveTitleSiteOverride(title, originalTitle, season, episode)?.let { override ->
+                if (!blockedIds.contains(override.id)) {
+                    if (override.directStreamURL != null) return@withContext listOf(override)
+                    val resolved = withTimeoutOrNull(12_000L) {
+                        StreamLinkResolver.resolve(override.embedURL, season = season, episode = episode)
+                    }
+                    if (resolved != null) {
+                        return@withContext listOf(
+                            override.copy(directStreamURL = resolved.url, streamHeaders = resolved.headers)
                         )
-                    )
-                }
-                // Если datavex-оверрайд недоступен — идём дальше (Kinobox / другие источники)
-                if (!override.embedURL.lowercase().contains("datavex")) {
+                    }
                     return@withContext listOf(override)
                 }
             }
@@ -202,16 +212,16 @@ object AutoStreamResolver {
             }
         }
 
-        // 1.5. Прямой Kinopoisk-источник (для встроенных фильмов/сериалов и результатов KP при Авто-источнике)
+        // 1.5. Прямой Kinopoisk-источник: Collaps (если не в cooldown) + Kinobox (Veoveo 1080p HLS / Turbo MP4)
         if (kinopoiskId != null && preferredSource == MediaSourcePreference.AUTO) {
             val dxId = "dx_${kinopoiskId}_${season}_$episode"
-            if (!blockedIds.contains(dxId)) {
+            if (!blockedIds.contains(dxId) && System.currentTimeMillis() >= datavexCooldownUntilMs) {
                 val dxUrl = if (isSeries) {
                     "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
                 } else {
                     "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
                 }
-                val resolved = withTimeoutOrNull(15_000L) {
+                val resolved = withTimeoutOrNull(8_000L) {
                     StreamLinkResolver.resolve(dxUrl, season = season, episode = episode)
                 }
                 if (resolved != null) {
@@ -228,36 +238,56 @@ object AutoStreamResolver {
                             score = 450
                         )
                     )
+                } else {
+                    // Не тратим время на мёртвые 422-зеркала при каждом запуске серии.
+                    datavexCooldownUntilMs = System.currentTimeMillis() + 90_000L
                 }
             }
 
-            // 1.6. Резерв: Kinobox-плееры (Veoveo HLS / Turbo MP4) — если datavex недоступен
-            val kbId = "kb_${kinopoiskId}_${season}_$episode"
-            if (!blockedIds.contains(kbId)) {
-                val kb = withTimeoutOrNull(25_000L) {
-                    KinoboxResolver.resolve(
-                        kpId = kinopoiskId,
-                        isSeries = isSeries,
-                        season = season,
-                        episode = episode,
-                        originalTitle = originalTitle
-                    )
-                }
-                if (kb != null) {
-                    val epLabel = if (isSeries) " — С$season Э$episode" else ""
-                    return@withContext listOf(
-                        ResolvedVideo(
-                            id = kbId,
-                            sourceName = kb.sourceName,
-                            title = "$title$epLabel",
-                            durationSeconds = if (isSeries) 2700 else 6600,
-                            embedURL = kb.pageUrl,
-                            directStreamURL = kb.link.url,
-                            streamHeaders = kb.link.headers,
-                            qualityOptions = kb.qualities,
-                            score = 440
+            // 1.6. Основной рабочий источник: Kinobox-плееры (Veoveo до 1080p Full HD HLS + Turbo MP4)
+            val kbList = withTimeoutOrNull(22_000L) {
+                KinoboxResolver.resolveAll(
+                    kpId = kinopoiskId,
+                    isSeries = isSeries,
+                    season = season,
+                    episode = episode,
+                    originalTitle = originalTitle
+                )
+            }.orEmpty()
+            val epLabel = if (isSeries) " — С$season Э$episode" else ""
+            val mappedKB = kbList.mapIndexedNotNull { idx, kb ->
+                val kbId = if (idx == 0) "kb_${kinopoiskId}_${season}_$episode" else "kb_${kinopoiskId}_${season}_${episode}_$idx"
+                if (blockedIds.contains(kbId)) return@mapIndexedNotNull null
+                ResolvedVideo(
+                    id = kbId,
+                    sourceName = kb.sourceName,
+                    title = "$title$epLabel",
+                    durationSeconds = if (isSeries) 2700 else 6600,
+                    embedURL = kb.pageUrl,
+                    directStreamURL = kb.link.url,
+                    streamHeaders = kb.link.headers,
+                    qualityOptions = kb.qualities,
+                    score = 440 - idx
+                )
+            }
+            if (mappedKB.isNotEmpty()) {
+                return@withContext mappedKB
+            }
+        }
+
+        // 1.7. Встроенный оверрайд — только если Kinobox/Collaps ничего не нашли
+        if (!hasCustomUserTemplate) {
+            resolveTitleSiteOverride(title, originalTitle, season, episode)?.let { override ->
+                if (!blockedIds.contains(override.id)) {
+                    if (override.directStreamURL != null) return@withContext listOf(override)
+                    val resolved = withTimeoutOrNull(10_000L) {
+                        StreamLinkResolver.resolve(override.embedURL, season = season, episode = episode)
+                    }
+                    if (resolved != null) {
+                        return@withContext listOf(
+                            override.copy(directStreamURL = resolved.url, streamHeaders = resolved.headers)
                         )
-                    )
+                    }
                 }
             }
         }
@@ -827,9 +857,14 @@ object AutoStreamResolver {
 
         val verified = runCatching {
             client.newCall(checkReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@use false
-                val text = resp.body?.string().orEmpty()
-                text.contains("#EXTM3U")
+                if (!resp.isSuccessful && resp.code != 206) return@use false
+                val src = resp.body?.source() ?: return@use false
+                val buf = okio.Buffer()
+                while (buf.size < 8192L) {
+                    val read = src.read(buf, minOf(4096L, 8192L - buf.size))
+                    if (read == -1L) break
+                }
+                String(buf.readByteArray(), Charsets.UTF_8).contains("#EXTM3U")
             }
         }.getOrDefault(false)
 

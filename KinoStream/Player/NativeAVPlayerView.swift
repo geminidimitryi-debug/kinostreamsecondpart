@@ -22,6 +22,8 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         let controller = AVPlayerViewController()
         let item = makePlayerItem(url: url, title: title)
         let player = AVPlayer(playerItem: item)
+        player.isMuted = false
+        player.volume = 1.0
 
         controller.player = player
         controller.showsPlaybackControls = true

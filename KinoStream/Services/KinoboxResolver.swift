@@ -6,6 +6,7 @@ struct KinoboxResolved {
     let pageUrl: URL
     let qualities: [StreamQualityOption]
     let isHls: Bool
+    var maxHeight: Int = 0
 }
 
 /// Резервный резолвер через Kinobox-плееры (fbphdplay.top / api.kinobox.tv):
@@ -195,18 +196,21 @@ enum KinoboxResolver {
         if matches(#"\((?:ukr|ua)\)|\bукр\b|\bбагатог"#, s) { return -200 }
         if matches(#"\((?:de|pt|es|fr|it|jp|ja|en|eng)\)"#, s) { return -250 }
         if matches(#"оригинал\s*\(eng\)"#, low) { return -250 }
+        // В Veoveo мастер-плейлист со всеми русскими озвучками часто называется «Оригинал»
+        // (внутри #EXT-X-MEDIA:TYPE=AUDIO лежат «01. Дубляж (RUS)», «LostFilm (RUS)» и т.д.).
         if low == "original" || low == "оригинал" || low == "default" {
-            return isForeign ? 25 : 90
+            return isForeign ? 150 : 160
         }
         var score = 0
         if matches(#"\bдубляж\b|\bдублир|\(ru\)\s*dub|\bdub\b|пифагор|мосфильм|невафильм|rhs|red head sound"#, low) {
             score += 200
         } else if matches(#"\bmvo\b|многогол|lostfilm|tvshows|hdrezka|newstudio|jaskier|кубик"#, low) {
-            score += 160
+            score += 170
         } else if matches(#"\bdvo\b|двухгол|авторск|\bvo\b|одноголос"#, low) {
             score += 120
         }
         if matches(#"\(ru\)|\(rus\)|\bрус\b|[а-яё]"#, s) { score += 60 }
+        if low.contains("dvdrip") || low.contains("camrip") { score -= 60 }
         return score
     }
 
@@ -246,11 +250,65 @@ enum KinoboxResolver {
         return nil
     }
 
-    private static func verifyHLS(_ url: URL) async -> Bool {
+    private struct StreamProbeResult {
+        let isHls: Bool
+        let isMp4: Bool
+        let maxHeight: Int
+        let hasRussianAudio: Bool
+        let hasOnlyForeignAudio: Bool
+    }
+
+    /// Безопасная проверка потока: читает НЕ БОЛЕЕ 64 КБ через Range (не скачивает 1.6 ГБ MP4!).
+    private static func probeStream(_ url: URL) async -> StreamProbeResult? {
+        var req = URLRequest(url: url)
         let headers = StreamLinkResolver.defaultHeaders(for: url)
-        guard let (code, body) = await httpGet(url, headers: headers, timeout: 10) else { return false }
-        guard (200...299).contains(code) || code == 206 else { return false }
-        return body.contains("#EXTM3U")
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        req.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
+        req.timeoutInterval = 8
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(for: req)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) || http.statusCode == 206 else {
+                return nil
+            }
+            let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            var data = Data()
+            data.reserveCapacity(65536)
+            for try await b in bytes {
+                data.append(b)
+                if data.count >= 65536 { break }
+            }
+            if data.count >= 8 {
+                let ftyp = Data("ftyp".utf8)
+                if data[4..<8] == ftyp || ct.contains("video/mp4") {
+                    return StreamProbeResult(isHls: false, isMp4: true, maxHeight: 0, hasRussianAudio: true, hasOnlyForeignAudio: false)
+                }
+            }
+            guard let text = String(data: data, encoding: .utf8), text.contains("#EXTM3U") else { return nil }
+            var maxH = 0
+            if let resRegex = try? NSRegularExpression(pattern: #"RESOLUTION=\d+x(\d+)"#, options: [.caseInsensitive]) {
+                let ns = text as NSString
+                for m in resRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                    let h = Int(ns.substring(with: m.range(at: 1))) ?? 0
+                    if h > maxH { maxH = h }
+                }
+            }
+            var audioNames: [String] = []
+            if let audRegex = try? NSRegularExpression(pattern: #"TYPE=AUDIO[^\n]*NAME="([^"]+)""#, options: [.caseInsensitive]) {
+                let ns = text as NSString
+                for m in audRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                    audioNames.append(ns.substring(with: m.range(at: 1)).lowercased())
+                }
+            }
+            let hasRu = audioNames.contains {
+                $0.contains("(rus)") || $0.contains("(ru)") || $0.contains("рус") ||
+                    $0.contains("дубляж") || $0.contains("многогол") || $0.contains("авторск")
+            }
+            let onlyForeign = !audioNames.isEmpty && !hasRu
+            return StreamProbeResult(isHls: true, isMp4: false, maxHeight: maxH, hasRussianAudio: hasRu, hasOnlyForeignAudio: onlyForeign)
+        } catch {
+            return nil
+        }
     }
 
     private struct VeoveoVariant {
@@ -270,28 +328,56 @@ enum KinoboxResolver {
               let variants = ep["episodeVariants"] as? [[String: Any]] else { return nil }
 
         var list: [VeoveoVariant] = []
+        var seenURLs = Set<String>()
         for v in variants {
             var url = (v["filepath"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if url.isEmpty {
                 url = (v["m3u8MasterFilePath"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            guard url.hasPrefix("http://") || url.hasPrefix("https://") else { continue }
+            guard url.hasPrefix("http://") || url.hasPrefix("https://"), seenURLs.insert(url).inserted else { continue }
             let title = (v["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            list.append(VeoveoVariant(url: url, score: scoreRussianTrackName(title, isForeign: isForeign)))
+            let qHint = (v["streamQuality"] as? String ?? "").lowercased()
+            var score = scoreRussianTrackName(title, isForeign: isForeign)
+            if url.lowercased().contains("m3u8") { score += 30 }
+            if qHint.contains("1080") || qHint.contains("fhd") || qHint.contains("bdremux") || qHint.contains("bdrip") { score += 20 }
+            if qHint.contains("dvdrip") || qHint.contains("cam") { score -= 40 }
+            list.append(VeoveoVariant(url: url, score: score))
         }
         list.sort { $0.score > $1.score }
-        for item in list.prefix(3) {
-            guard let streamURL = URL(string: item.url), await verifyHLS(streamURL) else { continue }
+
+        var best: KinoboxResolved?
+        var bestRank = Int.min
+        for item in list.prefix(6) {
+            guard let streamURL = URL(string: item.url),
+                  let probe = await probeStream(streamURL) else { continue }
+            if probe.hasOnlyForeignAudio && isForeign { continue }
             let headers = StreamLinkResolver.defaultHeaders(for: streamURL)
-            return KinoboxResolved(
-                link: ResolvedStreamLink(url: streamURL, headers: headers),
-                sourceName: "Veoveo (HLS)",
-                pageUrl: URL(string: iframeUrl) ?? streamURL,
-                qualities: [],
-                isHls: true
-            )
+            var rank = 100
+            if probe.isHls && probe.maxHeight >= 1000 { rank = 1000 + probe.maxHeight }
+            else if probe.isHls && probe.maxHeight >= 700 { rank = 700 + probe.maxHeight }
+            else if probe.isHls && probe.maxHeight > 0 { rank = 400 + probe.maxHeight }
+            else if probe.isHls { rank = 500 }
+            else if probe.isMp4 { rank = 350 }
+            if probe.hasRussianAudio { rank += 80 }
+            rank += max(-100, min(100, item.score)) / 4
+
+            if rank > bestRank {
+                bestRank = rank
+                let qLabel = probe.maxHeight >= 1000 ? " 1080p" : (probe.maxHeight >= 700 ? " 720p" : "")
+                best = KinoboxResolved(
+                    link: ResolvedStreamLink(url: streamURL, headers: headers),
+                    sourceName: probe.isHls ? "Veoveo (HLS\(qLabel))" : "Veoveo (MP4)",
+                    pageUrl: URL(string: iframeUrl) ?? streamURL,
+                    qualities: [],
+                    isHls: probe.isHls,
+                    maxHeight: probe.maxHeight
+                )
+                if probe.isHls && probe.maxHeight >= 1000 && (!isForeign || probe.hasRussianAudio) {
+                    break
+                }
+            }
         }
-        return nil
+        return best
     }
 
     // MARK: - Turbo
@@ -385,10 +471,11 @@ enum KinoboxResolver {
         let headers = StreamLinkResolver.defaultHeaders(for: top.url)
         return KinoboxResolved(
             link: ResolvedStreamLink(url: top.url, headers: headers),
-            sourceName: "Turbo (MP4)",
+            sourceName: "Turbo (MP4 \(top.label))",
             pageUrl: URL(string: iframeUrl) ?? top.url,
             qualities: qualities,
-            isHls: false
+            isHls: false,
+            maxHeight: top.height
         )
     }
 
@@ -447,6 +534,31 @@ enum KinoboxResolver {
 
     // MARK: - Entry point
 
+    static func resolveAll(
+        kpId: Int,
+        isSeries: Bool,
+        season: Int,
+        episode: Int,
+        originalTitle: String = ""
+    ) async -> [KinoboxResolved] {
+        let players = await fetchPlayers(kpId: kpId)
+        if players.isEmpty { return [] }
+        let isForeign = originalTitle.range(of: "[A-Za-z]", options: .regularExpression) != nil
+        var results: [KinoboxResolved] = []
+
+        if let veoveo = players.first(where: { ((($0["type"] as? String) ?? "").lowercased()).contains("veoveo") }),
+           let iframe = veoveo["iframeUrl"] as? String,
+           let res = await resolveVeoveo(iframeUrl: iframe, isSeries: isSeries, season: season, episode: episode, isForeign: isForeign) {
+            results.append(res)
+        }
+        if let turbo = players.first(where: { ((($0["type"] as? String) ?? "").lowercased()).contains("turbo") }),
+           let iframe = turbo["iframeUrl"] as? String,
+           let res = await resolveTurbo(iframeUrl: iframe, isSeries: isSeries, season: season, episode: episode, isForeign: isForeign) {
+            results.append(res)
+        }
+        return results
+    }
+
     static func resolve(
         kpId: Int,
         isSeries: Bool,
@@ -454,20 +566,6 @@ enum KinoboxResolver {
         episode: Int,
         originalTitle: String = ""
     ) async -> KinoboxResolved? {
-        let players = await fetchPlayers(kpId: kpId)
-        if players.isEmpty { return nil }
-        let isForeign = originalTitle.range(of: "[A-Za-z]", options: .regularExpression) != nil
-
-        if let veoveo = players.first(where: { ((($0["type"] as? String) ?? "").lowercased()).contains("veoveo") }),
-           let iframe = veoveo["iframeUrl"] as? String,
-           let res = await resolveVeoveo(iframeUrl: iframe, isSeries: isSeries, season: season, episode: episode, isForeign: isForeign) {
-            return res
-        }
-        if let turbo = players.first(where: { ((($0["type"] as? String) ?? "").lowercased()).contains("turbo") }),
-           let iframe = turbo["iframeUrl"] as? String,
-           let res = await resolveTurbo(iframeUrl: iframe, isSeries: isSeries, season: season, episode: episode, isForeign: isForeign) {
-            return res
-        }
-        return nil
+        await resolveAll(kpId: kpId, isSeries: isSeries, season: season, episode: episode, originalTitle: originalTitle).first
     }
 }
