@@ -52,7 +52,8 @@ object AutoStreamResolver {
         "озвучка манги", "манга", "manga", "комикс", "аудиокнига", "фанфик", "пародия",
         "все серии", "весь сезон", "полностью сезон", "подряд", "марафон", "сборник",
         "badcomedian", "деконструкция", "стоит ли смотреть", "анализ фильма",
-        "киноклуб", "кинореверсы", "обсуждение", "обсуждаем", "видеоэссе", "киногрехи", "ляпы"
+        "киноклуб", "кинореверсы", "обсуждение", "обсуждаем", "видеоэссе", "киногрехи", "ляпы",
+        "rytp", "пуп", "новогодний беспредел"
     )
 
     private val foreignRemakeMarkers = listOf(
@@ -121,7 +122,24 @@ object AutoStreamResolver {
         // 0. Персональный сайт-оверрайд (Бесстыжие, Декстер, Слово пацана)
         resolveTitleSiteOverride(title, originalTitle, season, episode)?.let { override ->
             if (!blockedIds.contains(override.id)) {
-                return@withContext listOf(override)
+                if (override.directStreamURL != null) {
+                    return@withContext listOf(override)
+                }
+                val resolved = withTimeoutOrNull(12_000L) {
+                    StreamLinkResolver.resolve(override.embedURL, season = season, episode = episode)
+                }
+                if (resolved != null) {
+                    return@withContext listOf(
+                        override.copy(
+                            directStreamURL = resolved.url,
+                            streamHeaders = resolved.headers
+                        )
+                    )
+                }
+                // Если datavex-оверрайд недоступен — идём дальше (Kinobox / другие источники)
+                if (!override.embedURL.lowercase().contains("datavex")) {
+                    return@withContext listOf(override)
+                }
             }
         }
 
@@ -208,6 +226,36 @@ object AutoStreamResolver {
                             directStreamURL = resolved.url,
                             streamHeaders = resolved.headers,
                             score = 450
+                        )
+                    )
+                }
+            }
+
+            // 1.6. Резерв: Kinobox-плееры (Veoveo HLS / Turbo MP4) — если datavex недоступен
+            val kbId = "kb_${kinopoiskId}_${season}_$episode"
+            if (!blockedIds.contains(kbId)) {
+                val kb = withTimeoutOrNull(25_000L) {
+                    KinoboxResolver.resolve(
+                        kpId = kinopoiskId,
+                        isSeries = isSeries,
+                        season = season,
+                        episode = episode,
+                        originalTitle = originalTitle
+                    )
+                }
+                if (kb != null) {
+                    val epLabel = if (isSeries) " — С$season Э$episode" else ""
+                    return@withContext listOf(
+                        ResolvedVideo(
+                            id = kbId,
+                            sourceName = kb.sourceName,
+                            title = "$title$epLabel",
+                            durationSeconds = if (isSeries) 2700 else 6600,
+                            embedURL = kb.pageUrl,
+                            directStreamURL = kb.link.url,
+                            streamHeaders = kb.link.headers,
+                            qualityOptions = kb.qualities,
+                            score = 440
                         )
                     )
                 }

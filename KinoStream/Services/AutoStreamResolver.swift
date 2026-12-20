@@ -42,7 +42,8 @@ enum AutoStreamResolver {
         "озвучка манги", "манга", "manga", "комикс", "аудиокнига", "фанфик", "пародия",
         "все серии", "весь сезон", "полностью сезон", "подряд", "марафон", "сборник",
         "badcomedian", "деконструкция", "стоит ли смотреть", "анализ фильма",
-        "киноклуб", "кинореверсы", "обсуждение", "обсуждаем", "видеоэссе", "киногрехи", "ляпы"
+        "киноклуб", "кинореверсы", "обсуждение", "обсуждаем", "видеоэссе", "киногрехи", "ляпы",
+        "rytp", "пуп", "новогодний беспредел"
     ]
 
     private static let foreignRemakeMarkers: [String] = [
@@ -209,6 +210,32 @@ enum AutoStreamResolver {
                         )
                     ]
                 }
+            }
+
+            // 1.6. Резерв: Kinobox-плееры (Veoveo HLS / Turbo MP4) — если datavex недоступен
+            let kbId = "kb_\(kpId)_\(season)_\(episode)"
+            if !blockedIds.contains(kbId),
+               let kb = await KinoboxResolver.resolve(
+                   kpId: kpId,
+                   isSeries: isSeries,
+                   season: season,
+                   episode: episode,
+                   originalTitle: originalTitle
+               ) {
+                let epLabel = isSeries ? " — С\(season) Э\(episode)" : ""
+                return [
+                    ResolvedVideo(
+                        id: kbId,
+                        sourceName: kb.sourceName,
+                        title: "\(title)\(epLabel)",
+                        durationSeconds: isSeries ? 2700 : 6600,
+                        embedURL: kb.pageUrl,
+                        directStreamURL: kb.link.url,
+                        streamHeaders: kb.link.headers,
+                        qualityOptions: kb.qualities,
+                        score: 440
+                    )
+                ]
             }
         }
 
@@ -398,13 +425,30 @@ enum AutoStreamResolver {
         let lower = withScheme.lowercased()
         let isDirect = lower.contains(".m3u8") || lower.contains(".mp4")
 
+        if !isDirect {
+            if let resolved = await StreamLinkResolver.resolve(url: targetURL, season: season, episode: episode) {
+                return ResolvedVideo(
+                    id: "override_\(siteName)_\(season)_\(episode)",
+                    sourceName: siteName,
+                    title: "\(title) — С\(season) Э\(episode)",
+                    durationSeconds: 3200,
+                    embedURL: targetURL,
+                    directStreamURL: resolved.url,
+                    streamHeaders: resolved.headers,
+                    score: 500
+                )
+            }
+            // Если datavex-оверрайд недоступен — идём дальше (Kinobox / другие источники)
+            return nil
+        }
+
         return ResolvedVideo(
             id: "override_\(siteName)_\(season)_\(episode)",
             sourceName: siteName,
             title: "\(title) — С\(season) Э\(episode)",
             durationSeconds: 3200,
             embedURL: targetURL,
-            directStreamURL: isDirect ? targetURL : nil,
+            directStreamURL: targetURL,
             score: 500
         )
     }
