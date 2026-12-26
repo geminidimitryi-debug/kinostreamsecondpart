@@ -148,7 +148,7 @@ def extract_val_block(obj_src, val_name):
 
 def parse_movies(obj_src):
     items = []
-    for group, val_name in [("foreign", "foreignMovies"), ("russian", "russianMovies"), ("soviet", "sovietMovies")]:
+    for group, val_name in [("foreign", "foreignMovies"), ("russian", "russianMovies"), ("soviet", "sovietMovies"), ("cartoon", "cartoonMovies")]:
         block = extract_val_block(obj_src, val_name)
         for args in parse_make_calls(block):
             if len(args) < 8:
@@ -262,7 +262,7 @@ def build_shelves(movies, series, anime):
         shelf("bi_top25", "Лучшие фильмы", movies, 40),
         shelf("bi_russian", "Русское кино", russian),
         shelf("bi_soviet", "Советская классика", soviet),
-        shelf("bi_cartoons", "Мультфильмы", [m for m in movies if "мультфильм" in m["genre"]], 150),
+        shelf("bi_cartoons", "Мультфильмы", [m for m in movies if "мультфильм" in m["genre"]], 300),
         shelf("bi_scifi", "Фантастика", [m for m in movies if "фантастика" in m["genre"]], 60),
         shelf("bi_action", "Боевики и криминал", [m for m in movies if "боевик" in m["genre"] or "криминал" in m["genre"]], 60),
         shelf("bi_comedy", "Комедии", [m for m in movies if "комедия" in m["genre"]], 60),
