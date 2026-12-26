@@ -191,34 +191,11 @@ enum AutoStreamResolver {
             }
         }
 
-        // 1.5. Прямой Kinopoisk-источник: Collaps (если не в cooldown) + Kinobox (Veoveo 1080p HLS / Turbo MP4)
+        // 1.5. Прямой Kinopoisk-источник: сначала Kinobox (Veoveo до 1080p HLS / Turbo MP4 с выбором качества),
+        // затем Collaps/datavex как резерв. Раньше datavex возвращал единственный поток (часто 480–720p)
+        // и Kinobox вообще не запускался — поэтому качества выше 720p не было.
         if let kpId = kinopoiskId, preferredSource == .auto {
-            let dxId = "dx_\(kpId)_\(season)_\(episode)"
-            if !blockedIds.contains(dxId), Date().timeIntervalSince1970 >= datavexCooldownUntil {
-                let dxStr = isSeries
-                    ? "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&season=\(season)&episode=\(episode)&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-                    : "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-                if let dxURL = URL(string: dxStr),
-                   let resolved = await StreamLinkResolver.resolve(url: dxURL, season: season, episode: episode) {
-                    let epLabel = isSeries ? " — С\(season) Э\(episode)" : ""
-                    return [
-                        ResolvedVideo(
-                            id: dxId,
-                            sourceName: "Прямой поток (HLS)",
-                            title: "\(title)\(epLabel)",
-                            durationSeconds: isSeries ? 2700 : 6600,
-                            embedURL: dxURL,
-                            directStreamURL: resolved.url,
-                            streamHeaders: resolved.headers,
-                            score: 450
-                        )
-                    ]
-                } else {
-                    datavexCooldownUntil = Date().timeIntervalSince1970 + 90
-                }
-            }
-
-            // Kinobox-плееры (Veoveo до 1080p Full HD HLS с русскими озвучками + Turbo MP4)
+            let epLabel = isSeries ? " — С\(season) Э\(episode)" : ""
             let kbList = await KinoboxResolver.resolveAll(
                 kpId: kpId,
                 isSeries: isSeries,
@@ -226,7 +203,6 @@ enum AutoStreamResolver {
                 episode: episode,
                 originalTitle: originalTitle
             )
-            let epLabel = isSeries ? " — С\(season) Э\(episode)" : ""
             let mappedKB = kbList.enumerated().compactMap { idx, kb -> ResolvedVideo? in
                 let kbId = idx == 0 ? "kb_\(kpId)_\(season)_\(episode)" : "kb_\(kpId)_\(season)_\(episode)_\(idx)"
                 if blockedIds.contains(kbId) { return nil }
@@ -239,12 +215,40 @@ enum AutoStreamResolver {
                     directStreamURL: kb.link.url,
                     streamHeaders: kb.link.headers,
                     qualityOptions: kb.qualities,
-                    score: 440 - idx
+                    score: 460 - idx
                 )
             }
-            if !mappedKB.isEmpty {
+            let kbBestHeight = kbList.map { $0.maxHeight }.max() ?? 0
+            let kbHasQualityChoice = kbList.contains { $0.qualities.count > 1 }
+            if !mappedKB.isEmpty && (kbBestHeight >= 720 || kbHasQualityChoice) {
                 return mappedKB
             }
+
+            // Если Kinobox дал только SD (или пусто) — пробуем Collaps/datavex как дополнительный/резервный источник.
+            let dxId = "dx_\(kpId)_\(season)_\(episode)"
+            if !blockedIds.contains(dxId), Date().timeIntervalSince1970 >= datavexCooldownUntil {
+                let dxStr = isSeries
+                    ? "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&season=\(season)&episode=\(episode)&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                    : "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                if let dxURL = URL(string: dxStr),
+                   let resolved = await StreamLinkResolver.resolve(url: dxURL, season: season, episode: episode) {
+                    let dx = ResolvedVideo(
+                        id: dxId,
+                        sourceName: "Прямой поток (HLS)",
+                        title: "\(title)\(epLabel)",
+                        durationSeconds: isSeries ? 2700 : 6600,
+                        embedURL: dxURL,
+                        directStreamURL: resolved.url,
+                        streamHeaders: resolved.headers,
+                        score: 455
+                    )
+                    let combined = (mappedKB.isEmpty || kbBestHeight < 720) ? [dx] + mappedKB : mappedKB + [dx]
+                    return Array(combined.prefix(8))
+                } else {
+                    datavexCooldownUntil = Date().timeIntervalSince1970 + 90
+                }
+            }
+            if !mappedKB.isEmpty { return mappedKB }
         }
 
         // 1.7. Встроенный оверрайд для сериалов, если Kinobox/Collaps не сработали

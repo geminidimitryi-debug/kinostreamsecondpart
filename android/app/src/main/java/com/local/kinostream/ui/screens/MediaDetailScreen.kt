@@ -61,12 +61,17 @@ import com.local.kinostream.services.RelatedTitles
 import com.local.kinostream.services.SearchAggregator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.BiasAlignment
+import com.local.kinostream.ui.components.TvOptionDialog
+import com.local.kinostream.ui.components.TvPickerOption
 import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
 import com.local.kinostream.ui.theme.tvFocusableItem
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.delay
 
 @Composable
 fun MediaDetailScreen(
@@ -80,6 +85,8 @@ fun MediaDetailScreen(
     var selectedVoiceover by remember(media.normalizedKey) { mutableStateOf<VoiceoverOption?>(null) }
     var selectedSeasonNumber by remember(media.normalizedKey) { mutableIntStateOf(1) }
     var showVoiceoverMenu by remember { mutableStateOf(false) }
+    val playButtonFocusRequester = remember { FocusRequester() }
+    var didInitialFocus by remember(media.normalizedKey) { mutableStateOf(false) }
 
     val mediaHistory = remember(allHistory, media.normalizedKey) {
         allHistory.filter { it.normalizedMediaKey == media.normalizedKey }
@@ -106,6 +113,13 @@ fun MediaDetailScreen(
             lastSeason
         } else {
             chosenVO?.seasons?.firstOrNull()?.id ?: 1
+        }
+
+        // На Android TV сразу ставим фокус на кнопку «Смотреть», чтобы пульт сразу её активировал.
+        if (!didInitialFocus) {
+            delay(250)
+            runCatching { playButtonFocusRequester.requestFocus() }
+            didInitialFocus = true
         }
     }
 
@@ -335,7 +349,7 @@ fun MediaDetailScreen(
                         .background(KPTheme.orangeGradient, shape)
                         .then(if (focused) Modifier.border(2.5.dp, Color.White, shape) else Modifier)
                         .onFocusChanged { focused = it.isFocused }
-                        .focusable()
+                        .focusRequester(playButtonFocusRequester)
                         .clickable(enabled = selectedVoiceover != null) { startPrimaryPlayback() },
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
@@ -397,23 +411,6 @@ fun MediaDetailScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-
-                            DropdownMenu(
-                                expanded = showVoiceoverMenu,
-                                onDismissRequest = { showVoiceoverMenu = false },
-                                containerColor = KPTheme.surface
-                            ) {
-                                voiceovers.forEach { vo ->
-                                    DropdownMenuItem(
-                                        text = { Text(vo.name, color = Color.White) },
-                                        onClick = {
-                                            selectedVoiceover = vo
-                                            selectedSeasonNumber = vo.seasons.firstOrNull()?.id ?: 1
-                                            showVoiceoverMenu = false
-                                        }
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -441,7 +438,6 @@ fun MediaDetailScreen(
                                     .then(bgModifier)
                                     .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier)
                                     .onFocusChanged { focused = it.isFocused }
-                                    .focusable()
                                     .clickable { selectedSeasonNumber = season.id }
                                     .padding(horizontal = 16.dp, vertical = 8.dp)
                             ) {
@@ -584,7 +580,6 @@ fun MediaDetailScreen(
                 .kpGlass(CircleShape)
                 .then(if (backFocused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
                 .onFocusChanged { backFocused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center
         ) {
@@ -592,6 +587,29 @@ fun MediaDetailScreen(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Назад",
                 tint = Color.White
+            )
+        }
+
+        // Выбор озвучки — полноценный список под управлением пульта (стрелки вверх/вниз, ОК, Назад)
+        if (showVoiceoverMenu) {
+            TvOptionDialog(
+                title = "ОЗВУЧКА",
+                options = voiceovers.map { vo ->
+                    TvPickerOption(
+                        label = vo.name,
+                        subtitle = if (vo.seasons.size > 1) "${vo.seasons.size} сезона" else null,
+                        selected = vo.id == selectedVoiceover?.id
+                    )
+                },
+                onDismiss = { showVoiceoverMenu = false },
+                onSelect = { idx ->
+                    val vo = voiceovers.getOrNull(idx)
+                    showVoiceoverMenu = false
+                    if (vo != null) {
+                        selectedVoiceover = vo
+                        selectedSeasonNumber = vo.seasons.firstOrNull()?.id ?: 1
+                    }
+                }
             )
         }
     }
@@ -607,7 +625,6 @@ private fun RelatedTitleChip(item: MediaSearchResult, onClick: () -> Unit) {
             .kpGlass(shape)
             .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {

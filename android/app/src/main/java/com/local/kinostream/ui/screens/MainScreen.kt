@@ -308,7 +308,6 @@ private fun TvNavigationSidebar(
                         if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier
                     )
                     .onFocusChanged { focused = it.isFocused }
-                    .focusable()
                     .clickable { onSelectTab(tab) }
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,

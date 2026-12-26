@@ -139,7 +139,7 @@ object SearchAggregator {
                 if (items.isNotEmpty()) MediaShelf(id, title, items) else null
             }
             if (kpShelves.isNotEmpty()) {
-                return@withContext kpShelves + BuiltInMoviesCatalog.russianCollectionShelves
+                return@withContext kpShelves + BuiltInMoviesCatalog.russianCollectionShelves + BuiltInMoviesCatalog.cartoonShelves
             }
         }
 
@@ -153,7 +153,7 @@ object SearchAggregator {
             )
             val tmdbShelves = fetchTMDBShelves("movie", specs)
             if (tmdbShelves.isNotEmpty()) {
-                return@withContext tmdbShelves + BuiltInMoviesCatalog.russianCollectionShelves
+                return@withContext tmdbShelves + BuiltInMoviesCatalog.russianCollectionShelves + BuiltInMoviesCatalog.cartoonShelves
             }
         }
 
@@ -1064,6 +1064,12 @@ private object BuiltInMoviesCatalog {
             MediaShelf("bi_soviet", "Советская классика", sovietMovies)
         ).filter { it.items.isNotEmpty() }
 
+    /** Много мультфильмов: Disney/Pixar/DreamWorks, советские (Союзмультфильм) и российские. */
+    val cartoonShelves: List<MediaShelf>
+        get() = listOf(
+            MediaShelf("bi_cartoons", "Мультфильмы", allMovies.filter { it.genre.contains("мультфильм") })
+        ).filter { it.items.isNotEmpty() }
+
     fun shelves(items: List<MediaSearchResult>): List<MediaShelf> {
         val genreShelves = listOf(
             MediaShelf("bi_scifi", "Фантастика", items.filter { it.genre.contains("фантастика") }.take(60)),
@@ -1071,7 +1077,10 @@ private object BuiltInMoviesCatalog {
             MediaShelf("bi_comedy", "Комедии", items.filter { it.genre.contains("комедия") }.take(60)),
             MediaShelf("bi_thriller", "Триллеры и драмы", items.filter { it.genre.contains("триллер") || it.genre.contains("драма") }.take(60))
         )
-        val mainShelves = listOf(MediaShelf("bi_top25", "Лучшие фильмы", items.take(40))) + russianCollectionShelves
+        val mainShelves = listOf(
+            MediaShelf("bi_top25", "Лучшие фильмы", items.take(40)),
+            MediaShelf("bi_cartoons", "Мультфильмы", items.filter { it.genre.contains("мультфильм") })
+        ) + russianCollectionShelves
         return (mainShelves + genreShelves).filter { it.items.isNotEmpty() }
     }
 

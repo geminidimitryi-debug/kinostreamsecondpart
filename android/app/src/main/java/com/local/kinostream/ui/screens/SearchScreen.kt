@@ -192,7 +192,6 @@ fun SearchScreen(
                     modifier = Modifier
                         .size(20.dp)
                         .clip(CircleShape)
-                        .focusable()
                         .clickable {
                             debounceJob?.cancel()
                             query = ""
@@ -224,7 +223,6 @@ fun SearchScreen(
                                 color = KPTheme.accentOrangeLight,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .focusable()
                                     .clickable {
                                         searchHistory = emptyList()
                                         SearchHistoryStore.clear()
@@ -256,7 +254,6 @@ fun SearchScreen(
                                 modifier = Modifier
                                     .size(22.dp)
                                     .clip(CircleShape)
-                                    .focusable()
                                     .clickable { searchHistory = SearchHistoryStore.remove(term) }
                                     .padding(3.dp)
                             )
@@ -312,7 +309,6 @@ fun SearchScreen(
                             .then(bgModifier)
                             .then(if (focused) Modifier.border(2.dp, Color.White, shape) else Modifier)
                             .onFocusChanged { focused = it.isFocused }
-                            .focusable()
                             .clickable { selectedFilter = tab }
                             .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {

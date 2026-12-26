@@ -56,6 +56,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.local.kinostream.ui.components.TvOptionDialog
+import com.local.kinostream.ui.components.TvPickerOption
 import com.local.kinostream.data.HomeCategory
 import com.local.kinostream.data.KinoDatabase
 import com.local.kinostream.data.MediaSearchResult
@@ -368,7 +370,6 @@ private fun ContinueHeroBanner(
                                 .kpGlass(CircleShape)
                                 .then(if (listFocused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
                                 .onFocusChanged { listFocused = it.isFocused }
-                                .focusable()
                                 .clickable(onClick = onOpenDetail),
                             contentAlignment = Alignment.Center
                         ) {
@@ -508,7 +509,6 @@ private fun ContinueHeroBanner(
                         .kpGlass(CircleShape)
                         .then(if (listFocused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
                         .onFocusChanged { listFocused = it.isFocused }
-                        .focusable()
                         .clickable(onClick = onOpenDetail),
                     contentAlignment = Alignment.Center
                 ) {
@@ -707,7 +707,6 @@ private fun HeroGradientButton(
             .background(KPTheme.orangeGradient, shape)
             .then(if (focused) Modifier.border(2.5.dp, Color.White, shape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
@@ -765,7 +764,6 @@ private fun ContinueWatchingSection(
                                 if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, RoundedCornerShape(10.dp)) else Modifier
                             )
                             .onFocusChanged { focused = it.isFocused }
-                            .focusable()
                             .combinedClickable(
                                 onClick = { onContinue(entry) },
                                 onLongClick = { showMenu = true }
@@ -818,29 +816,21 @@ private fun ContinueWatchingSection(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
 
-                    DropdownMenu(
-                        expanded = showMenu,
-                        onDismissRequest = { showMenu = false },
-                        containerColor = KPTheme.surface
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Продолжить с ${entry.formattedTimecode}", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = KPTheme.accentOrange) },
-                            onClick = {
-                                showMenu = false
-                                onContinue(entry)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Открыть карточку", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null, tint = Color.White) },
-                            onClick = {
-                                showMenu = false
-                                onOpenDetail(entry)
-                            }
-                        )
-                    }
+                if (showMenu) {
+                    TvOptionDialog(
+                        title = entry.title.uppercase(),
+                        options = listOf(
+                            TvPickerOption(label = "Продолжить с ${entry.formattedTimecode}"),
+                            TvPickerOption(label = "Открыть карточку")
+                        ),
+                        onDismiss = { showMenu = false },
+                        onSelect = { idx ->
+                            showMenu = false
+                            if (idx == 0) onContinue(entry) else onOpenDetail(entry)
+                        }
+                    )
                 }
             }
         }
@@ -867,7 +857,6 @@ private fun CategoryTabPill(
             .then(base)
             .then(if (focused) Modifier.border(2.dp, Color.White, shape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center

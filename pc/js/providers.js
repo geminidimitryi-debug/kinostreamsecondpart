@@ -963,7 +963,8 @@
         best = {
           url: variants[i].url,
           sourceName: probe.isHls ? ('Veoveo (HLS' + qLabel + ')') : 'Veoveo (MP4)',
-          isHls: probe.isHls
+          isHls: probe.isHls,
+          maxHeight: probe.maxHeight || 0
         };
         if (probe.isHls && probe.maxHeight >= 1000 && (!isForeign || probe.hasRu)) break;
       }
@@ -1172,30 +1173,33 @@
   }
 
   async function resolveByKinopoisk(kpId, isSeries, season, episode, item) {
-    // 1. Прямой Collaps (kinogram / nextembed / ortified / datavex)
-    try {
-      const col = await resolveDatavex(kpId, isSeries, season, episode);
-      if (col && col.url) return col;
-    } catch (_e) {}
-
-    // 2. Плееры из Kinobox (Veoveo HLS → Turbo MP4 → альтернативный Collaps URL)
+    // 1. Плееры из Kinobox: Veoveo (HLS до 1080p) и Turbo (MP4 с выбором качества).
+    //    Раньше первым шёл datavex/Collaps и возвращал единственный поток (часто 480–720p),
+    //    из-за чего Kinobox вообще не запускался и качество выше 720p было недоступно.
     const players = await fetchKinoboxPlayers(kpId);
     if (players.length) {
       const collapsP = players.find(function (p) { return /collaps/i.test(String(p.type || '')); });
       const veoveoP = players.find(function (p) { return /veoveo/i.test(String(p.type || '')); });
       const turboP = players.find(function (p) { return /turbo/i.test(String(p.type || '')); });
 
-      if (veoveoP) {
+      const [ve, tu] = await Promise.all([
+        veoveoP ? resolveVeoveo(veoveoP.iframeUrl, isSeries, season, episode, item).catch(function () { return null; }) : Promise.resolve(null),
+        turboP ? resolveTurbo(turboP.iframeUrl, isSeries, season, episode, item).catch(function () { return null; }) : Promise.resolve(null)
+      ]);
+      const veH = ve && ve.maxHeight ? ve.maxHeight : 0;
+      const tuH = tu && Array.isArray(tu.qualities) && tu.qualities.length ? (Number(tu.qualities[0].height) || 0) : 0;
+      let chosen = null;
+      if (ve && tu) chosen = (tuH > veH + 100) ? tu : ve;
+      else chosen = ve || tu;
+      if (chosen) {
+        const chosenH = chosen === tu ? tuH : veH;
+        if (chosenH >= 720) return chosen;
+        // Kinobox нашёл только SD — пробуем Collaps/datavex, при неудаче возвращаем найденное.
         try {
-          const ve = await resolveVeoveo(veoveoP.iframeUrl, isSeries, season, episode, item);
-          if (ve && ve.url) return ve;
+          const col = await resolveDatavex(kpId, isSeries, season, episode);
+          if (col && col.url) return col;
         } catch (_e) {}
-      }
-      if (turboP) {
-        try {
-          const tu = await resolveTurbo(turboP.iframeUrl, isSeries, season, episode, item);
-          if (tu && tu.url) return tu;
-        } catch (_e) {}
+        return chosen;
       }
       if (collapsP && /\/embed\/movie\//i.test(collapsP.iframeUrl)) {
         try {
@@ -1204,6 +1208,12 @@
         } catch (_e) {}
       }
     }
+
+    // 2. Резерв: прямой Collaps (kinogram / nextembed / ortified / datavex)
+    try {
+      const col = await resolveDatavex(kpId, isSeries, season, episode);
+      if (col && col.url) return col;
+    } catch (_e) {}
     return null;
   }
 
@@ -1272,9 +1282,10 @@
     // Сериал (Kinopoisk: Collaps → Kinobox Veoveo/Turbo)
     if (item.kpId) {
       let seasons = null;
-      try { seasons = await fetchDatavexSeasons(item.kpId); } catch (_e) { seasons = null; }
+      // Сначала план из Kinobox (Veoveo/Turbo) — он совпадает с источником воспроизведения и содержит все серии.
+      try { seasons = await fetchKinoboxSeasons(item.kpId); } catch (_e) { seasons = null; }
       if (!seasons || !seasons.length) {
-        try { seasons = await fetchKinoboxSeasons(item.kpId); } catch (_e) { seasons = null; }
+        try { seasons = await fetchDatavexSeasons(item.kpId); } catch (_e) { seasons = null; }
       }
       if (seasons && seasons.length) {
         return {

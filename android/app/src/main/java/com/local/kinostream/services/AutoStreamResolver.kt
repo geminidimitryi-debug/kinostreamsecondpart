@@ -212,39 +212,11 @@ object AutoStreamResolver {
             }
         }
 
-        // 1.5. Прямой Kinopoisk-источник: Collaps (если не в cooldown) + Kinobox (Veoveo 1080p HLS / Turbo MP4)
+        // 1.5. Прямой Kinopoisk-источник: сначала Kinobox (Veoveo до 1080p HLS / Turbo MP4 с выбором качества),
+        // затем Collaps/datavex как резерв. Раньше datavex возвращал единственный поток (часто 480–720p)
+        // и Kinobox вообще не запускался — поэтому качества выше 720p не было.
         if (kinopoiskId != null && preferredSource == MediaSourcePreference.AUTO) {
-            val dxId = "dx_${kinopoiskId}_${season}_$episode"
-            if (!blockedIds.contains(dxId) && System.currentTimeMillis() >= datavexCooldownUntilMs) {
-                val dxUrl = if (isSeries) {
-                    "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-                } else {
-                    "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-                }
-                val resolved = withTimeoutOrNull(8_000L) {
-                    StreamLinkResolver.resolve(dxUrl, season = season, episode = episode)
-                }
-                if (resolved != null) {
-                    val epLabel = if (isSeries) " — С$season Э$episode" else ""
-                    return@withContext listOf(
-                        ResolvedVideo(
-                            id = dxId,
-                            sourceName = "Прямой поток (HLS)",
-                            title = "$title$epLabel",
-                            durationSeconds = if (isSeries) 2700 else 6600,
-                            embedURL = dxUrl,
-                            directStreamURL = resolved.url,
-                            streamHeaders = resolved.headers,
-                            score = 450
-                        )
-                    )
-                } else {
-                    // Не тратим время на мёртвые 422-зеркала при каждом запуске серии.
-                    datavexCooldownUntilMs = System.currentTimeMillis() + 90_000L
-                }
-            }
-
-            // 1.6. Основной рабочий источник: Kinobox-плееры (Veoveo до 1080p Full HD HLS + Turbo MP4)
+            val epLabel = if (isSeries) " — С$season Э$episode" else ""
             val kbList = withTimeoutOrNull(22_000L) {
                 KinoboxResolver.resolveAll(
                     kpId = kinopoiskId,
@@ -254,7 +226,6 @@ object AutoStreamResolver {
                     originalTitle = originalTitle
                 )
             }.orEmpty()
-            val epLabel = if (isSeries) " — С$season Э$episode" else ""
             val mappedKB = kbList.mapIndexedNotNull { idx, kb ->
                 val kbId = if (idx == 0) "kb_${kinopoiskId}_${season}_$episode" else "kb_${kinopoiskId}_${season}_${episode}_$idx"
                 if (blockedIds.contains(kbId)) return@mapIndexedNotNull null
@@ -267,12 +238,45 @@ object AutoStreamResolver {
                     directStreamURL = kb.link.url,
                     streamHeaders = kb.link.headers,
                     qualityOptions = kb.qualities,
-                    score = 440 - idx
+                    score = 460 - idx
                 )
             }
-            if (mappedKB.isNotEmpty()) {
+            val kbBestHeight = kbList.maxOfOrNull { it.maxHeight } ?: 0
+            val kbHasQualityChoice = kbList.any { it.qualities.size > 1 }
+            if (mappedKB.isNotEmpty() && (kbBestHeight >= 720 || kbHasQualityChoice)) {
                 return@withContext mappedKB
             }
+
+            // Если Kinobox дал только SD (или пусто) — пробуем Collaps/datavex как дополнительный/резервный источник.
+            val dxId = "dx_${kinopoiskId}_${season}_$episode"
+            if (!blockedIds.contains(dxId) && System.currentTimeMillis() >= datavexCooldownUntilMs) {
+                val dxUrl = if (isSeries) {
+                    "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                } else {
+                    "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                }
+                val resolved = withTimeoutOrNull(if (mappedKB.isEmpty()) 8_000L else 6_000L) {
+                    StreamLinkResolver.resolve(dxUrl, season = season, episode = episode)
+                }
+                if (resolved != null) {
+                    val dx = ResolvedVideo(
+                        id = dxId,
+                        sourceName = "Прямой поток (HLS)",
+                        title = "$title$epLabel",
+                        durationSeconds = if (isSeries) 2700 else 6600,
+                        embedURL = dxUrl,
+                        directStreamURL = resolved.url,
+                        streamHeaders = resolved.headers,
+                        score = 455
+                    )
+                    // Если Kinobox нашёл только SD — ставим datavex первым, иначе Kinobox-поток остаётся основным.
+                    val combined = if (mappedKB.isEmpty() || kbBestHeight < 720) listOf(dx) + mappedKB else mappedKB + dx
+                    return@withContext combined.take(8)
+                } else {
+                    datavexCooldownUntilMs = System.currentTimeMillis() + 90_000L
+                }
+            }
+            if (mappedKB.isNotEmpty()) return@withContext mappedKB
         }
 
         // 1.7. Встроенный оверрайд — только если Kinobox/Collaps ничего не нашли

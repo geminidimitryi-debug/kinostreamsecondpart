@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -42,8 +43,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -69,7 +68,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,6 +100,8 @@ import com.local.kinostream.data.HttpClientProvider
 import com.local.kinostream.data.PlayerSettings
 import com.local.kinostream.data.SeekCommand
 import com.local.kinostream.data.VoiceoverStreamOption
+import com.local.kinostream.ui.components.TvOptionDialog
+import com.local.kinostream.ui.components.TvPickerOption
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
 import kotlinx.coroutines.delay
@@ -152,6 +155,11 @@ fun NativeExoPlayerView(
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var controlsHideNonce by remember { mutableIntStateOf(0) }
+    var rootHasFocus by remember { mutableStateOf(false) }
+    // Гасит парный KeyUp после того, как центр пульта был обработан на корне:
+    // иначе KeyUp «проваливается» в clickable сфокусированной кнопки и мгновенно нажимает её.
+    var suppressCenterKeyUp by remember { mutableStateOf(false) }
+    val anyMenuOpen = showVoiceoverMenu || showQualityMenu || showSpeedMenu
 
     // Выбор качества: либо отдельные URL (AniLibria / Kodik), либо дорожки HLS (DefaultTrackSelector)
     var activeUrl by remember(url, episodeKey) {
@@ -452,10 +460,20 @@ fun NativeExoPlayerView(
     }
 
     LaunchedEffect(showControls) {
+        delay(60)
         if (showControls) {
             runCatching { playPauseFocusRequester.requestFocus() }
         } else {
             runCatching { rootFocusRequester.requestFocus() }
+        }
+    }
+
+    // После закрытия любого меню возвращаем фокус на кнопку паузы/воспроизведения,
+    // чтобы пульт продолжал управлять плеером без лишнего нажатия.
+    LaunchedEffect(showVoiceoverMenu, showQualityMenu, showSpeedMenu) {
+        if (!anyMenuOpen && showControls) {
+            delay(90)
+            runCatching { playPauseFocusRequester.requestFocus() }
         }
     }
 
@@ -480,53 +498,114 @@ fun NativeExoPlayerView(
             .background(Color.Black)
             .focusRequester(rootFocusRequester)
             .focusable()
+            .onFocusChanged { rootHasFocus = it.isFocused }
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (keyEvent.nativeKeyEvent.keyCode) {
-                    KeyEvent.KEYCODE_BACK -> {
-                        if (showControls && !isInPipMode) {
-                            showControls = false
-                            true
-                        } else {
-                            false
+                val nativeKey = keyEvent.nativeKeyEvent.keyCode
+                val isCenter = nativeKey == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    nativeKey == KeyEvent.KEYCODE_ENTER ||
+                    nativeKey == KeyEvent.KEYCODE_NUMPAD_ENTER
+
+                // Центральная кнопка пульта — самое важное место.
+                if (isCenter) {
+                    when (keyEvent.type) {
+                        KeyEventType.KeyDown -> {
+                            // Автоповтор удержания игнорируем, иначе пауза «мигает».
+                            if (keyEvent.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                            if (!showControls) {
+                                showControls = true
+                                controlsHideNonce++
+                                suppressCenterKeyUp = true
+                                true
+                            } else if (rootHasFocus) {
+                                // Контролы видны, но фокус всё ещё на корне (не на кнопке) — сами переключаем паузу.
+                                togglePlayPause()
+                                suppressCenterKeyUp = true
+                                true
+                            } else {
+                                // Фокус на кнопке — пусть clickable сам обработает нажатие.
+                                false
+                            }
                         }
+                        KeyEventType.KeyUp -> {
+                            if (suppressCenterKeyUp) {
+                                suppressCenterKeyUp = false
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
                     }
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                    KeyEvent.KEYCODE_MEDIA_PLAY,
-                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                        togglePlayPause()
-                        showControls = true
-                        true
+                } else if (keyEvent.type != KeyEventType.KeyDown) {
+                    false
+                } else {
+                    val repeat = keyEvent.nativeKeyEvent.repeatCount > 0
+                    when (nativeKey) {
+                        KeyEvent.KEYCODE_BACK -> {
+                            if (showControls && !isInPipMode) {
+                                showControls = false
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        KeyEvent.KEYCODE_MEDIA_PLAY,
+                        KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                            if (!repeat) {
+                                togglePlayPause()
+                                showControls = true
+                                controlsHideNonce++
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                            if (!repeat) seekBy(-10.0)
+                            showControls = true
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                            if (!repeat) seekBy(10.0)
+                            showControls = true
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (!showControls) {
+                                if (!repeat) seekBy(-10.0)
+                                showControls = true
+                                controlsHideNonce++
+                                true
+                            } else false
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (!showControls) {
+                                if (!repeat) seekBy(10.0)
+                                showControls = true
+                                controlsHideNonce++
+                                true
+                            } else false
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP,
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (!showControls) {
+                                if (!repeat) {
+                                    showControls = true
+                                    controlsHideNonce++
+                                }
+                                true
+                            } else false
+                        }
+                        else -> false
                     }
-                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        seekBy(-10.0); showControls = true; true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        seekBy(10.0); showControls = true; true
-                    }
-                    KeyEvent.KEYCODE_DPAD_CENTER,
-                    KeyEvent.KEYCODE_ENTER -> {
-                        if (!showControls) { showControls = true; true } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (!showControls) { seekBy(-10.0); showControls = true; true } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (!showControls) { seekBy(10.0); showControls = true; true } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_UP,
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (!showControls) { showControls = true; true } else false
-                    }
-                    else -> false
                 }
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                showControls = !showControls
-                if (showControls) controlsHideNonce++
+            // Тап/клик по видео — только сенсором/мышью; пультом управляет onPreviewKeyEvent выше.
+            // Раньше здесь был clickable, из-за чего KeyUp центральной кнопки нажимал его и прятал контролы.
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = {
+                    showControls = !showControls
+                    if (showControls) controlsHideNonce++
+                })
             }
     ) {
         AndroidView(
@@ -753,37 +832,17 @@ fun NativeExoPlayerView(
                         }
 
                         if (availableVoiceovers.size > 1) {
-                            Box {
-                                GlassPlayerPillButton(onClick = { showVoiceoverMenu = true }) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                        Text(
-                                            text = currentVoiceoverName,
-                                            color = Color.White,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = showVoiceoverMenu,
-                                    onDismissRequest = { showVoiceoverMenu = false },
-                                    containerColor = Color(0xEB1A1A20)
-                                ) {
-                                    availableVoiceovers.forEach { vo ->
-                                        DropdownMenuItem(
-                                            text = { Text(vo.name, color = Color.White) },
-                                            trailingIcon = if (vo.name == currentVoiceoverName) {
-                                                { Icon(Icons.Filled.Check, contentDescription = null, tint = KPTheme.accentOrange) }
-                                            } else null,
-                                            onClick = {
-                                                showVoiceoverMenu = false
-                                                onSwitchVoiceover(vo)
-                                            }
-                                        )
-                                    }
+                            GlassPlayerPillButton(onClick = { showVoiceoverMenu = true }) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        text = currentVoiceoverName,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -809,112 +868,118 @@ fun NativeExoPlayerView(
                         }
 
                         if (hasQualityPicker) {
-                            Box {
-                                GlassPlayerPillButton(onClick = { showQualityMenu = true }) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Icon(Icons.Filled.HighQuality, contentDescription = null, tint = KPTheme.accentOrangeLight, modifier = Modifier.size(16.dp))
-                                        Text(selectedQualityLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = showQualityMenu,
-                                    onDismissRequest = { showQualityMenu = false },
-                                    containerColor = Color(0xEB1A1A20)
-                                ) {
-                                    if (qualityOptions.size > 1) {
-                                        qualityOptions.forEach { (qLabel, qUrl) ->
-                                            DropdownMenuItem(
-                                                text = { Text(qLabel, color = Color.White) },
-                                                trailingIcon = if (selectedQualityLabel == qLabel) {
-                                                    { Icon(Icons.Filled.Check, contentDescription = null, tint = KPTheme.accentOrange) }
-                                                } else null,
-                                                onClick = {
-                                                    showQualityMenu = false
-                                                    val digits = qLabel.filter { it.isDigit() }
-                                                    if (digits.isNotEmpty()) PlayerSettings.updatePreferredVideoQuality(digits)
-                                                    if (qUrl != activeUrl) {
-                                                        pendingQualityResumeMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                                                        activeUrl = qUrl
-                                                    }
-                                                    selectedQualityLabel = qLabel
-                                                    controlsHideNonce++
-                                                }
-                                            )
-                                        }
-                                    } else {
-                                        DropdownMenuItem(
-                                            text = { Text("Авто", color = Color.White) },
-                                            trailingIcon = if (selectedQualityLabel == "Авто") {
-                                                { Icon(Icons.Filled.Check, contentDescription = null, tint = KPTheme.accentOrange) }
-                                            } else null,
-                                            onClick = {
-                                                showQualityMenu = false
-                                                PlayerSettings.updatePreferredVideoQuality("auto")
-                                                trackSelector.parameters = trackSelector.buildUponParameters()
-                                                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                                    .clearVideoSizeConstraints()
-                                                    .build()
-                                                selectedQualityLabel = "Авто"
-                                                controlsHideNonce++
-                                            }
-                                        )
-                                        hlsQualities.forEach { opt ->
-                                            DropdownMenuItem(
-                                                text = { Text(opt.label, color = Color.White) },
-                                                trailingIcon = if (selectedQualityLabel == opt.label) {
-                                                    { Icon(Icons.Filled.Check, contentDescription = null, tint = KPTheme.accentOrange) }
-                                                } else null,
-                                                onClick = {
-                                                    showQualityMenu = false
-                                                    PlayerSettings.updatePreferredVideoQuality(opt.height.toString())
-                                                    val grp = exoPlayer.currentTracks.groups.getOrNull(opt.groupIndex)?.mediaTrackGroup
-                                                    if (grp != null && opt.trackIndex in 0 until grp.length) {
-                                                        trackSelector.parameters = trackSelector.buildUponParameters()
-                                                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                                            .addOverride(TrackSelectionOverride(grp, listOf(opt.trackIndex)))
-                                                            .build()
-                                                    }
-                                                    selectedQualityLabel = opt.label
-                                                    controlsHideNonce++
-                                                }
-                                            )
-                                        }
-                                    }
+                            GlassPlayerPillButton(onClick = { showQualityMenu = true }) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(Icons.Filled.HighQuality, contentDescription = null, tint = KPTheme.accentOrangeLight, modifier = Modifier.size(16.dp))
+                                    Text(selectedQualityLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
 
-                        Box {
-                            GlassPlayerPillButton(onClick = { showSpeedMenu = true }) {
-                                val label = if (playbackRate == 1.0f) "1x" else "${playbackRate.toString().removeSuffix(".0")}x"
-                                Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            DropdownMenu(
-                                expanded = showSpeedMenu,
-                                onDismissRequest = { showSpeedMenu = false },
-                                containerColor = Color(0xEB1A1A20)
-                            ) {
-                                speeds.forEach { rate ->
-                                    val label = if (rate == 1.0f) "Обычная (1x)" else "${rate.toString().removeSuffix(".0")}x"
-                                    DropdownMenuItem(
-                                        text = { Text(label, color = Color.White) },
-                                        trailingIcon = if (playbackRate == rate) {
-                                            { Icon(Icons.Filled.Check, contentDescription = null, tint = KPTheme.accentOrange) }
-                                        } else null,
-                                        onClick = {
-                                            playbackRate = rate
-                                            exoPlayer.setPlaybackSpeed(rate)
-                                            showSpeedMenu = false
-                                            controlsHideNonce++
-                                        }
-                                    )
-                                }
-                            }
+                        GlassPlayerPillButton(onClick = { showSpeedMenu = true }) {
+                            val label = if (playbackRate == 1.0f) "1x" else "${playbackRate.toString().removeSuffix(".0")}x"
+                            Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
+    }
+
+    // ---- TV-меню плеера: прокручиваются и выбираются пультом (D-pad + ОК) ----
+    if (showVoiceoverMenu) {
+        TvOptionDialog(
+            title = "ОЗВУЧКА",
+            options = availableVoiceovers.map { vo ->
+                TvPickerOption(label = vo.name, selected = vo.name == currentVoiceoverName)
+            },
+            onDismiss = {
+                showVoiceoverMenu = false
+                controlsHideNonce++
+            },
+            onSelect = { idx ->
+                val vo = availableVoiceovers.getOrNull(idx)
+                showVoiceoverMenu = false
+                controlsHideNonce++
+                if (vo != null && vo.name != currentVoiceoverName) onSwitchVoiceover(vo)
+            }
+        )
+    }
+
+    if (showQualityMenu) {
+        val options = if (qualityOptions.size > 1) {
+            qualityOptions.entries.map { (qLabel, _) ->
+                TvPickerOption(label = qLabel, selected = selectedQualityLabel == qLabel)
+            }
+        } else {
+            listOf(TvPickerOption(label = "Авто", selected = selectedQualityLabel == "Авто")) +
+                hlsQualities.map { opt -> TvPickerOption(label = opt.label, selected = selectedQualityLabel == opt.label) }
+        }
+        TvOptionDialog(
+            title = "КАЧЕСТВО",
+            options = options,
+            onDismiss = {
+                showQualityMenu = false
+                controlsHideNonce++
+            },
+            onSelect = { idx ->
+                showQualityMenu = false
+                controlsHideNonce++
+                if (qualityOptions.size > 1) {
+                    val entry = qualityOptions.entries.toList().getOrNull(idx) ?: return@TvOptionDialog
+                    val qLabel = entry.key
+                    val qUrl = entry.value
+                    val digits = qLabel.filter { it.isDigit() }
+                    if (digits.isNotEmpty()) PlayerSettings.updatePreferredVideoQuality(digits)
+                    if (qUrl != activeUrl) {
+                        pendingQualityResumeMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        activeUrl = qUrl
+                    }
+                    selectedQualityLabel = qLabel
+                } else if (idx == 0) {
+                    PlayerSettings.updatePreferredVideoQuality("auto")
+                    trackSelector.parameters = trackSelector.buildUponParameters()
+                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .clearVideoSizeConstraints()
+                        .build()
+                    selectedQualityLabel = "Авто"
+                } else {
+                    val opt = hlsQualities.getOrNull(idx - 1) ?: return@TvOptionDialog
+                    PlayerSettings.updatePreferredVideoQuality(opt.height.toString())
+                    val grp = exoPlayer.currentTracks.groups.getOrNull(opt.groupIndex)?.mediaTrackGroup
+                    if (grp != null && opt.trackIndex in 0 until grp.length) {
+                        trackSelector.parameters = trackSelector.buildUponParameters()
+                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                            .addOverride(TrackSelectionOverride(grp, listOf(opt.trackIndex)))
+                            .build()
+                    }
+                    selectedQualityLabel = opt.label
+                }
+            }
+        )
+    }
+
+    if (showSpeedMenu) {
+        TvOptionDialog(
+            title = "СКОРОСТЬ ВОСПРОИЗВЕДЕНИЯ",
+            options = speeds.map { rate ->
+                val label = if (rate == 1.0f) "Обычная (1x)" else "${rate.toString().removeSuffix(".0")}x"
+                TvPickerOption(label = label, selected = playbackRate == rate)
+            },
+            onDismiss = {
+                showSpeedMenu = false
+                controlsHideNonce++
+            },
+            onSelect = { idx ->
+                val rate = speeds.getOrNull(idx)
+                showSpeedMenu = false
+                controlsHideNonce++
+                if (rate != null) {
+                    playbackRate = rate
+                    exoPlayer.setPlaybackSpeed(rate)
+                }
+            }
+        )
     }
 }
 
@@ -932,7 +997,6 @@ private fun GlassPlayerIconButton(
             .kpGlass(CircleShape)
             .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -954,7 +1018,6 @@ private fun GlassPlayerPillButton(
             .kpGlass(shape)
             .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center
@@ -976,7 +1039,6 @@ private fun FocusablePlayerIcon(
             .then(if (focused) Modifier.background(Color.White.copy(alpha = 0.16f), CircleShape) else Modifier)
             .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

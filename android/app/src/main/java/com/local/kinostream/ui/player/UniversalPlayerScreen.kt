@@ -55,6 +55,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.local.kinostream.ui.components.TvOptionDialog
+import com.local.kinostream.ui.components.TvPickerOption
 import com.local.kinostream.data.EpisodeOption
 import com.local.kinostream.data.AccountSync
 import com.local.kinostream.data.KinoDatabase
@@ -492,7 +494,6 @@ fun UniversalPlayerScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .focusable()
                             .clickable(onClick = onDismiss)
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     )
@@ -671,7 +672,6 @@ fun UniversalPlayerScreen(
                     .kpGlass(CircleShape)
                     .then(if (flagFocused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
                     .onFocusChanged { flagFocused = it.isFocused }
-                    .focusable()
                     .clickable { showModerationSheet = true },
                 contentAlignment = Alignment.Center
             ) {
@@ -815,45 +815,18 @@ private fun CompactControlBar(
         }
 
         if (showSourcePicker) {
-            Box {
-                Box(
-                    modifier = Modifier
-                        .kpGlass(RoundedCornerShape(50))
-                        .focusable()
-                        .clickable { onToggleSourceMenu(true) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "${selectedVideoIndex + 1}/${resolvedVideos.size}",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                DropdownMenu(
-                    expanded = showSourceMenu,
-                    onDismissRequest = { onToggleSourceMenu(false) },
-                    containerColor = KPTheme.surface
-                ) {
-                    resolvedVideos.forEachIndexed { idx, video ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "${video.sourceName}: ${video.title} (${video.formattedDuration})",
-                                    color = Color.White,
-                                    maxLines = 2
-                                )
-                            },
-                            trailingIcon = if (idx == selectedVideoIndex) {
-                                { Icon(Icons.Filled.Check, contentDescription = null, tint = KPTheme.accentOrange) }
-                            } else null,
-                            onClick = {
-                                onSelectVideoIndex(idx)
-                                onToggleSourceMenu(false)
-                            }
-                        )
-                    }
-                }
+            Box(
+                modifier = Modifier
+                    .kpGlass(RoundedCornerShape(50))
+                    .clickable { onToggleSourceMenu(true) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "${selectedVideoIndex + 1}/${resolvedVideos.size}",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 
@@ -861,6 +834,23 @@ private fun CompactControlBar(
             SmallGlassCircleButton(onClick = onNextEpisode) {
                 Icon(Icons.Filled.SkipNext, contentDescription = "Следующая серия", tint = Color.White, modifier = Modifier.size(16.dp))
             }
+        }
+        if (showSourceMenu) {
+            TvOptionDialog(
+                title = "ИСТОЧНИК",
+                options = resolvedVideos.mapIndexed { idx, video ->
+                    TvPickerOption(
+                        label = "${video.sourceName}: ${video.title}",
+                        subtitle = video.formattedDuration,
+                        selected = idx == selectedVideoIndex
+                    )
+                },
+                onDismiss = { onToggleSourceMenu(false) },
+                onSelect = { idx ->
+                    onSelectVideoIndex(idx)
+                    onToggleSourceMenu(false)
+                }
+            )
         }
     }
 }
@@ -874,7 +864,6 @@ private fun SmallGlassCircleButton(onClick: () -> Unit, content: @Composable () 
             .kpGlass(CircleShape)
             .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -902,7 +891,6 @@ private fun FocusableOverlayButton(
                 if (focused) Modifier.border(BorderStroke(2.dp, Color.White), shape) else Modifier
             )
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center

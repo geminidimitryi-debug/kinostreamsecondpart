@@ -110,7 +110,7 @@ final class SearchAggregator {
                 }
             }
             if !kpShelves.isEmpty {
-                return mergeShelves(primary: kpShelves, extra: BuiltInMoviesCatalog.russianCollectionShelves)
+                return mergeShelves(primary: kpShelves, extra: BuiltInMoviesCatalog.russianCollectionShelves + BuiltInMoviesCatalog.cartoonShelves)
             }
         }
 
@@ -125,7 +125,7 @@ final class SearchAggregator {
             ]
             let tmdbShelves = await fetchTMDBShelves(mediaType: "movie", specs: specs)
             if !tmdbShelves.isEmpty {
-                return mergeShelves(primary: tmdbShelves, extra: BuiltInMoviesCatalog.russianCollectionShelves)
+                return mergeShelves(primary: tmdbShelves, extra: BuiltInMoviesCatalog.russianCollectionShelves + BuiltInMoviesCatalog.cartoonShelves)
             }
         }
 
@@ -1180,6 +1180,13 @@ private enum BuiltInMoviesCatalog {
         ].filter { !$0.items.isEmpty }
     }
 
+    /// Много мультфильмов: Disney/Pixar/DreamWorks, советские (Союзмультфильм) и российские.
+    static var cartoonShelves: [MediaShelf] {
+        [
+            MediaShelf(id: "bi_cartoons", title: "Мультфильмы", items: allMovies.filter { $0.genre.contains("мультфильм") })
+        ].filter { !$0.items.isEmpty }
+    }
+
     static func shelves(from items: [MediaSearchResult]) -> [MediaShelf] {
         let genreShelves: [MediaShelf] = [
             MediaShelf(id: "bi_scifi", title: "Фантастика", items: Array(items.filter { $0.genre.contains("фантастика") }.prefix(60))),
@@ -1189,7 +1196,8 @@ private enum BuiltInMoviesCatalog {
         ]
 
         let mainShelves: [MediaShelf] = [
-            MediaShelf(id: "bi_top25", title: "Лучшие фильмы", items: Array(items.prefix(40)))
+            MediaShelf(id: "bi_top25", title: "Лучшие фильмы", items: Array(items.prefix(40))),
+            MediaShelf(id: "bi_cartoons", title: "Мультфильмы", items: items.filter { $0.genre.contains("мультфильм") })
         ] + russianCollectionShelves
 
         return (mainShelves + genreShelves).filter { !$0.items.isEmpty }

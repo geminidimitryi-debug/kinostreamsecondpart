@@ -15,7 +15,12 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import com.local.kinostream.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,10 +90,44 @@ private val KinoDarkColorScheme = darkColorScheme(
     onSurfaceVariant = KPTheme.textSecondary
 )
 
+/**
+ * Единый шрифт приложения на всех платформах — Inter (как на ПК и iPhone, где стоит SF Pro/Inter).
+ */
+val InterFontFamily = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+    Font(R.font.inter_extrabold, FontWeight.ExtraBold)
+)
+
+private fun TextStyle.inter() = copy(fontFamily = InterFontFamily)
+
+private val KinoTypography: Typography = Typography().let { t ->
+    t.copy(
+        displayLarge = t.displayLarge.inter(),
+        displayMedium = t.displayMedium.inter(),
+        displaySmall = t.displaySmall.inter(),
+        headlineLarge = t.headlineLarge.inter(),
+        headlineMedium = t.headlineMedium.inter(),
+        headlineSmall = t.headlineSmall.inter(),
+        titleLarge = t.titleLarge.inter(),
+        titleMedium = t.titleMedium.inter(),
+        titleSmall = t.titleSmall.inter(),
+        bodyLarge = t.bodyLarge.inter(),
+        bodyMedium = t.bodyMedium.inter(),
+        bodySmall = t.bodySmall.inter(),
+        labelLarge = t.labelLarge.inter(),
+        labelMedium = t.labelMedium.inter(),
+        labelSmall = t.labelSmall.inter()
+    )
+}
+
 @Composable
 fun KinoStreamTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = KinoDarkColorScheme,
+        typography = KinoTypography,
         content = content
     )
 }
@@ -239,6 +278,8 @@ fun Modifier.tvFocusableItem(
             }
         )
         .onFocusChanged { focused = it.isFocused }
-        .focusable()
+        // ВАЖНО: только clickable (он сам является focus target и обрабатывает DPAD_CENTER/Enter).
+        // Раньше здесь было focusable().clickable() — два focus target, из-за чего пульт фокусировал
+        // внешний узел, а нажатие «ОК» не срабатывало.
         .clickable(onClick = onClick)
 }
