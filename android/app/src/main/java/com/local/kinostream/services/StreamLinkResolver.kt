@@ -311,13 +311,18 @@ object StreamLinkResolver {
 
     private sealed class CollapsFetchResult {
         data class Success(val link: ResolvedStreamLink, val embedUrl: String) : CollapsFetchResult()
+        data class UnverifiedStream(val link: ResolvedStreamLink, val embedUrl: String) : CollapsFetchResult()
         data object NotFound : CollapsFetchResult()
         data object RateLimited : CollapsFetchResult()
-        data object TransientError : CollapsFetchResult()
+        data class TransientError(val reason: String) : CollapsFetchResult()
     }
 
     @Volatile
     private var collapsCooldownUntilMs: Long = 0L
+
+    @Volatile
+    var lastDebug: String = ""
+        private set
 
     suspend fun resolveCollaps(
         kpId: Int,
@@ -325,12 +330,18 @@ object StreamLinkResolver {
         season: Int,
         episode: Int
     ): CollapsResolved? = withContext(Dispatchers.IO) {
-        if (System.currentTimeMillis() < collapsCooldownUntilMs) return@withContext null
+        if (System.currentTimeMillis() < collapsCooldownUntilMs) {
+            lastDebug = "collaps:cooldown"
+            return@withContext null
+        }
 
         var allRateLimited = true
         var sawRateLimit = false
+        val trace = mutableListOf<String>()
+        var unverifiedFallback: CollapsResolved? = null
 
         for (base in COLLAPS_BASES) {
+            val host = runCatching { Uri.parse(base).host.orEmpty() }.getOrDefault(base)
             val embedURL = if (isSeries) {
                 "${base}$kpId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
             } else {
@@ -339,24 +350,42 @@ object StreamLinkResolver {
             when (val res = resolveDatavexWithStatus(embedURL, season, episode, referer = null)) {
                 is CollapsFetchResult.Success -> {
                     collapsCooldownUntilMs = 0L
+                    trace.add("$host:ok")
+                    lastDebug = trace.joinToString(",")
                     return@withContext CollapsResolved(res.link, res.embedUrl)
                 }
+                is CollapsFetchResult.UnverifiedStream -> {
+                    trace.add("$host:unver")
+                    if (unverifiedFallback == null) {
+                        unverifiedFallback = CollapsResolved(res.link, res.embedUrl)
+                    }
+                    allRateLimited = false
+                }
                 CollapsFetchResult.NotFound -> {
-                    // Тайтл отсутствует в базе Collaps — глобальный cooldown не нужен.
+                    trace.add("$host:404")
+                    lastDebug = trace.joinToString(",")
                     return@withContext null
                 }
                 CollapsFetchResult.RateLimited -> {
+                    trace.add("$host:422/429")
                     sawRateLimit = true
                 }
-                CollapsFetchResult.TransientError -> {
+                is CollapsFetchResult.TransientError -> {
+                    trace.add("$host:${res.reason}")
                     allRateLimited = false
                 }
             }
         }
 
+        if (unverifiedFallback != null) {
+            collapsCooldownUntilMs = 0L
+            lastDebug = trace.joinToString(",")
+            return@withContext unverifiedFallback
+        }
         if (sawRateLimit && allRateLimited) {
             collapsCooldownUntilMs = System.currentTimeMillis() + 60_000L
         }
+        lastDebug = trace.joinToString(",")
         null
     }
 
@@ -404,10 +433,11 @@ object StreamLinkResolver {
             .header("Referer", referer ?: embedURL)
             .build()
 
+        var netErr = ""
         val result = runCatching {
             HttpClientProvider.client.newBuilder()
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(7, TimeUnit.SECONDS)
+                .connectTimeout(7, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
                 .build()
                 .newCall(req).execute().use { resp ->
                     val code = resp.code
@@ -415,20 +445,24 @@ object StreamLinkResolver {
                     val bytes = resp.body?.bytes() ?: return@use code to ""
                     code to decodeBody(bytes, resp.header("Content-Type"))
                 }
-        }.getOrNull() ?: return CollapsFetchResult.TransientError
+        }.onFailure { netErr = it::class.java.simpleName + ":" + (it.message?.take(40) ?: "") }
+            .getOrNull() ?: return CollapsFetchResult.TransientError(netErr.ifEmpty { "net" })
 
         val (code, raw) = result
         if (code == 404) return CollapsFetchResult.NotFound
         if (code == 422 || code == 429) return CollapsFetchResult.RateLimited
-        if (code !in 200..299 || raw.isEmpty()) return CollapsFetchResult.TransientError
+        if (code !in 200..299 || raw.isEmpty()) return CollapsFetchResult.TransientError("http$code")
 
         val seasonsJSON = extractDatavexSeasonsJSON(raw)
         if (seasonsJSON != null) {
             val streamURL = selectDatavexStream(seasonsJSON, targetSeason, targetEpisode)
                 ?: return CollapsFetchResult.NotFound
             val link = makeVerifiedDatavexLink(streamURL, embedURL)
-                ?: return CollapsFetchResult.TransientError
-            return CollapsFetchResult.Success(link, embedURL)
+            if (link != null) return CollapsFetchResult.Success(link, embedURL)
+            return CollapsFetchResult.UnverifiedStream(
+                ResolvedStreamLink(streamURL, headersForStream(streamURL, embedURL)),
+                embedURL
+            )
         }
 
         val candidates = extractStreamURLs(raw, embedURL)
@@ -436,6 +470,13 @@ object StreamLinkResolver {
             makeVerifiedDatavexLink(candidate, embedURL)?.let {
                 return CollapsFetchResult.Success(it, embedURL)
             }
+        }
+        val firstM3u8 = candidates.firstOrNull { it.lowercase().contains("m3u8") } ?: candidates.firstOrNull()
+        if (firstM3u8 != null) {
+            return CollapsFetchResult.UnverifiedStream(
+                ResolvedStreamLink(firstM3u8, headersForStream(firstM3u8, embedURL)),
+                embedURL
+            )
         }
         return CollapsFetchResult.NotFound
     }

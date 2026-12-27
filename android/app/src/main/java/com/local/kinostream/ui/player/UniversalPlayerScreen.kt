@@ -102,6 +102,7 @@ fun UniversalPlayerScreen(
     var showModerationSheet by remember { mutableStateOf(false) }
     var showSourceMenu by remember { mutableStateOf(false) }
     var resolveNonce by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    var resolveDiagnostic by remember { mutableStateOf("") }
 
     var interceptedStreamURL by remember { mutableStateOf<String?>(null) }
     var interceptedStreamHeaders by remember { mutableStateOf<Map<String, String>?>(null) }
@@ -138,7 +139,9 @@ fun UniversalPlayerScreen(
     val activeCustomLink = episodeRule?.customURLString?.let { VideoLinkConverter.normalize(it) }
     val episodeResolveKey = "${currentVoiceoverName}_${currentSeason}_${currentEpisode}_${activeSourcePreference.rawValue}_$resolveNonce"
     val activeVideo = resolvedVideos.getOrNull(selectedVideoIndex)
-    val isCustomOverrideSite = activeCustomLink != null || (activeVideo?.id?.startsWith("override_") == true)
+    val isCustomOverrideSite = activeCustomLink != null ||
+        (activeVideo?.id?.startsWith("override_") == true) ||
+        (activeVideo?.id?.startsWith("web_col_") == true)
 
     val externalLinkToResolve: String? = when {
         activeCustomLink != null -> if (activeCustomLink.second) null else activeCustomLink.first
@@ -413,7 +416,12 @@ fun UniversalPlayerScreen(
                 normalizedKey = request.media.normalizedKey,
                 kinopoiskId = kpId
             )
+        }.onFailure { err ->
+            resolveDiagnostic = "ERR ${err::class.java.simpleName}: ${err.message?.take(80) ?: ""}"
         }.getOrElse { emptyList() }
+        if (resolvedVideos.isEmpty() && resolveDiagnostic.isEmpty()) {
+            resolveDiagnostic = AutoStreamResolver.lastDebug.ifEmpty { "kp=${kpId ?: "none"} src=${activeSourcePreference.rawValue}" }
+        }
         isResolving = false
         didCompleteInitialResolve = true
     }
@@ -633,6 +641,7 @@ fun UniversalPlayerScreen(
 
             else -> {
                 NotFoundPlaceholder(
+                    diagnostic = resolveDiagnostic,
                     onDismiss = onDismiss,
                     onOpenModeration = { showModerationSheet = true }
                 )
@@ -901,6 +910,7 @@ private fun FocusableOverlayButton(
 
 @Composable
 private fun NotFoundPlaceholder(
+    diagnostic: String = "",
     onDismiss: () -> Unit,
     onOpenModeration: () -> Unit
 ) {
@@ -926,6 +936,17 @@ private fun NotFoundPlaceholder(
             fontSize = 13.sp,
             textAlign = TextAlign.Center
         )
+        if (diagnostic.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                diagnostic,
+                color = Color.White.copy(alpha = 0.45f),
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         Spacer(Modifier.height(18.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FocusableOverlayButton(onClick = onDismiss, isAccent = false) {

@@ -112,6 +112,12 @@ object AutoStreamResolver {
         data object Unavailable : RuTubeVerifyResult
     }
 
+    @Volatile
+    var lastDebug: String = ""
+        private set
+
+    private var lastRuTubeDebug: String = ""
+
     private val hlsResolutionRegex = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE)
 
     private fun parseHlsMaxResolution(playlist: String): Pair<Int, Int> {
@@ -258,7 +264,7 @@ object AutoStreamResolver {
                     if (blockedIds.contains(dxId)) {
                         null
                     } else {
-                        withTimeoutOrNull(15_000L) {
+                        withTimeoutOrNull(25_000L) {
                             StreamLinkResolver.resolveCollaps(
                                 kpId = kinopoiskId,
                                 isSeries = isSeries,
@@ -269,7 +275,7 @@ object AutoStreamResolver {
                     }
                 }
                 val rtDeferred = async {
-                    withTimeoutOrNull(8_000L) {
+                    withTimeoutOrNull(10_000L) {
                         resolveRuTubeFullHD(
                             title = title,
                             originalTitle = originalTitle,
@@ -285,6 +291,8 @@ object AutoStreamResolver {
                 }
                 Triple(kbDeferred.await(), colDeferred.await(), rtDeferred.await())
             }
+
+            lastDebug = "kp=$kinopoiskId src=${preferredSource.rawValue} kb=${kbList.size} col=${StreamLinkResolver.lastDebug} rt=${lastRuTubeDebug}"
 
             val mappedKB = kbList.mapIndexedNotNull { idx, kb ->
                 val kbId = if (idx == 0) "kb_${kinopoiskId}_${season}_$episode" else "kb_${kinopoiskId}_${season}_${episode}_$idx"
@@ -473,6 +481,33 @@ object AutoStreamResolver {
             compareByDescending<ResolvedVideo> { it.score }
                 .thenByDescending { it.durationSeconds }
         )
+
+        if (combined.isEmpty() && kinopoiskId != null) {
+            val webId = "web_col_${kinopoiskId}_${season}_$episode"
+            if (!blockedIds.contains(webId)) {
+                val embedUrl = if (isSeries) {
+                    "https://api.nextembed.ws/embed/kp/$kinopoiskId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                } else {
+                    "https://api.nextembed.ws/embed/kp/$kinopoiskId?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                }
+                val epLabel = if (isSeries) " — С$season Э$episode" else ""
+                return@withContext listOf(
+                    ResolvedVideo(
+                        id = webId,
+                        sourceName = "Collaps (Веб-плеер)",
+                        title = "$title$epLabel",
+                        durationSeconds = if (isSeries) 2700 else 6600,
+                        embedURL = embedUrl,
+                        directStreamURL = null,
+                        score = 10
+                    )
+                )
+            }
+        }
+
+        if (combined.isEmpty()) {
+            lastDebug = "kp=${kinopoiskId ?: "none"} src=${preferredSource.rawValue} cands=${allCandidates.size} strict=${strictResults.size} col=${StreamLinkResolver.lastDebug} rt=$lastRuTubeDebug"
+        }
 
         if (combined.isEmpty() && preferredSource == MediaSourcePreference.VK) {
             val vkQuery = queries.firstOrNull() ?: title
@@ -940,7 +975,10 @@ object AutoStreamResolver {
         val candidates = coroutineScope {
             queries.map { q -> async { searchRuTube(q) } }.awaitAll().flatten()
         }
-        if (candidates.isEmpty()) return null
+        if (candidates.isEmpty()) {
+            lastRuTubeDebug = "0cand"
+            return null
+        }
 
         val strict = filterAndRankStrict(
             candidates = candidates,
@@ -954,6 +992,8 @@ object AutoStreamResolver {
             durationRange = durationRange,
             blockedIds = blockedIds
         ).filter { it.id.startsWith("rt_") }.take(4)
+
+        lastRuTubeDebug = "c${candidates.size}/s${strict.size}"
 
         for (cand in strict) {
             val rtId = cand.id.removePrefix("rt_")

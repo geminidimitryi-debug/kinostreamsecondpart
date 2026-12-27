@@ -11,13 +11,13 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode (Intel macOS runner)
+      - name: Select Xcode (macOS Apple Silicon runner)
         run: |
           echo "Available Xcode installations:"
           ls -d /Applications/Xcode*.app || true
