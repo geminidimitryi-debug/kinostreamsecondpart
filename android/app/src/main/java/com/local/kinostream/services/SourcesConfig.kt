@@ -36,28 +36,28 @@ object SourcesConfig {
         "https://shameless-series.ru/{season}-sezon-{episode}-seriya"
 
     const val defaultDexterSiteTemplate =
-        "https://api.datavex.ws/embed/kp/277537?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+        "https://api.nextembed.ws/embed/kp/277537?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
     const val defaultSlovoPatsanaSiteTemplate =
-        "https://api.datavex.ws/embed/kp/5304403?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+        "https://api.nextembed.ws/embed/kp/5304403?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
     const val defaultKuhnyaSiteTemplate =
-        "https://api.datavex.ws/embed/kp/687595?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+        "https://api.nextembed.ws/embed/kp/687595?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
     const val defaultKuhnyaHotelSiteTemplate =
-        "https://api.datavex.ws/embed/kp/1291108?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+        "https://api.nextembed.ws/embed/kp/1291108?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
     const val defaultHotelEleonSiteTemplate =
-        "https://api.datavex.ws/embed/kp/988784?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+        "https://api.nextembed.ws/embed/kp/988784?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
     const val defaultObitelTmySiteTemplate =
-        "https://api.datavex.ws/embed/kp/1063128?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+        "https://api.nextembed.ws/embed/kp/1063128?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
     const val defaultIllusion1SiteTemplate =
-        "https://api.datavex.ws/embed/kp/522892?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+        "https://api.nextembed.ws/embed/kp/522892?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
     const val defaultIllusion2SiteTemplate =
-        "https://api.datavex.ws/embed/kp/786958?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+        "https://api.nextembed.ws/embed/kp/786958?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
     val dexterExcludedKeywords = listOf(
         "первородный", "original sin", "new blood", "новая кровь", "воскрешение", "resurrection"

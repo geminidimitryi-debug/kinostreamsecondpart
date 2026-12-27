@@ -100,9 +100,32 @@ object AutoStreamResolver {
     private val vkWebRowRegex = Regex("""href="[^"]*?/video(-?\d+)_(\d+)[^"]*"[^>]*>([^<]{4,140})<""", RegexOption.IGNORE_CASE)
 
     private sealed interface RuTubeVerifyResult {
-        data class PlayableHLS(val url: String) : RuTubeVerifyResult
+        data class PlayableHLS(
+            val url: String,
+            val maxWidth: Int = 0,
+            val maxHeight: Int = 0
+        ) : RuTubeVerifyResult {
+            val isFullHD: Boolean get() = maxHeight >= 1000 || maxWidth >= 1800
+            val isHD: Boolean get() = isFullHD || maxHeight >= 700 || maxWidth >= 1200
+        }
         data object EmbedOnly : RuTubeVerifyResult
         data object Unavailable : RuTubeVerifyResult
+    }
+
+    private val hlsResolutionRegex = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE)
+
+    private fun parseHlsMaxResolution(playlist: String): Pair<Int, Int> {
+        var maxW = 0
+        var maxH = 0
+        for (m in hlsResolutionRegex.findAll(playlist)) {
+            val w = m.groupValues[1].toIntOrNull() ?: 0
+            val h = m.groupValues[2].toIntOrNull() ?: 0
+            if (h > maxH || (h == maxH && w > maxW)) {
+                maxW = w
+                maxH = h
+            }
+        }
+        return maxW to maxH
     }
 
     @Volatile
@@ -211,15 +234,17 @@ object AutoStreamResolver {
             }
         }
 
-        // 1.5. Прямой Kinopoisk-источник: запускаем Kinobox (Veoveo/Turbo) и зеркала Collaps
-        // (nextembed / ortified / datavex / kinogram) ПАРАЛЛЕЛЬНО.
-        // Если Kinobox недоступен (блокировка/таймаут), Collaps срабатывает мгновенно и без глобального бана;
-        // если Kinobox отвечает в HD/с выбором качества — ставим его первым, а Collaps остаётся резервом.
+        // 1.5. Прямой Kinopoisk-источник: запускаем ПАРАЛЛЕЛЬНО:
+        //  - Kinobox (Veoveo/Turbo 1080p, если доступен),
+        //  - RuTube Full HD (строгий поиск 1080p HLS без DRM/рекламы),
+        //  - зеркала Collaps (nextembed / ortified / datavex / kinogram, 720p — гарантированный резерв).
         if (kinopoiskId != null && preferredSource == MediaSourcePreference.AUTO) {
             val epLabel = if (isSeries) " — С$season Э$episode" else ""
             val dxId = "dx_${kinopoiskId}_${season}_$episode"
+            val rtDurationRange = if (isSeries) 1100..5400 else 3600..16000
+            val cleanVoice = voiceover.replace("(Нативный HLS)", "").trim()
 
-            val (kbList, colResult) = coroutineScope {
+            val (kbList, colResult, rtFullHD) = coroutineScope {
                 val kbDeferred = async {
                     withTimeoutOrNull(12_000L) {
                         KinoboxResolver.resolveAll(
@@ -245,7 +270,22 @@ object AutoStreamResolver {
                         }
                     }
                 }
-                kbDeferred.await() to colDeferred.await()
+                val rtDeferred = async {
+                    withTimeoutOrNull(8_000L) {
+                        resolveRuTubeFullHD(
+                            title = title,
+                            originalTitle = originalTitle,
+                            year = year,
+                            isSeries = isSeries,
+                            season = season,
+                            episode = episode,
+                            voiceover = cleanVoice,
+                            durationRange = rtDurationRange,
+                            blockedIds = blockedIds
+                        )
+                    }
+                }
+                Triple(kbDeferred.await(), colDeferred.await(), rtDeferred.await())
             }
 
             val mappedKB = kbList.mapIndexedNotNull { idx, kb ->
@@ -266,7 +306,7 @@ object AutoStreamResolver {
             val dxVideo = colResult?.let { res ->
                 ResolvedVideo(
                     id = dxId,
-                    sourceName = "Прямой поток (HLS)",
+                    sourceName = "Collaps (HLS 720p)",
                     title = "$title$epLabel",
                     durationSeconds = if (isSeries) 2700 else 6600,
                     embedURL = res.embedUrl,
@@ -278,14 +318,27 @@ object AutoStreamResolver {
 
             val kbBestHeight = kbList.maxOfOrNull { it.maxHeight } ?: 0
             val kbHasQualityChoice = kbList.any { it.qualities.size > 1 }
-            if (mappedKB.isNotEmpty() && (kbBestHeight >= 720 || kbHasQualityChoice)) {
-                val combined = if (dxVideo != null) mappedKB + dxVideo else mappedKB
-                return@withContext combined.take(8)
+            val assembled = mutableListOf<ResolvedVideo>()
+            if (mappedKB.isNotEmpty() && kbBestHeight >= 1000) {
+                assembled.addAll(mappedKB)
+                if (rtFullHD != null) assembled.add(rtFullHD)
+                if (dxVideo != null) assembled.add(dxVideo)
+            } else if (rtFullHD != null) {
+                assembled.add(rtFullHD)
+                if (dxVideo != null) assembled.add(dxVideo)
+                assembled.addAll(mappedKB)
+            } else if (mappedKB.isNotEmpty() && (kbBestHeight >= 720 || kbHasQualityChoice)) {
+                assembled.addAll(mappedKB)
+                if (dxVideo != null) assembled.add(dxVideo)
+            } else if (dxVideo != null) {
+                assembled.add(dxVideo)
+                assembled.addAll(mappedKB)
+            } else {
+                assembled.addAll(mappedKB)
             }
-            if (dxVideo != null) {
-                return@withContext (listOf(dxVideo) + mappedKB).take(8)
+            if (assembled.isNotEmpty()) {
+                return@withContext assembled.distinctBy { it.id }.take(8)
             }
-            if (mappedKB.isNotEmpty()) return@withContext mappedKB
         }
 
         // 1.7. Встроенный оверрайд — только если Kinobox/Collaps ничего не нашли
@@ -390,12 +443,24 @@ object AutoStreamResolver {
                     if (video.id.startsWith("rt_")) {
                         val rtId = video.id.removePrefix("rt_")
                         when (val status = verifyAndEnrichRuTubeCandidate(rtId)) {
-                            is RuTubeVerifyResult.PlayableHLS -> video.copy(
-                                sourceName = "RuTube (Нативный HLS)",
-                                directStreamURL = status.url,
-                                streamHeaders = StreamLinkResolver.defaultHeaders(status.url),
-                                score = video.score + 25
-                            )
+                            is RuTubeVerifyResult.PlayableHLS -> {
+                                val label = when {
+                                    status.isFullHD -> "RuTube (HLS 1080p)"
+                                    status.isHD -> "RuTube (HLS 720p)"
+                                    else -> "RuTube (Нативный HLS)"
+                                }
+                                val bonus = when {
+                                    status.isFullHD -> 40
+                                    status.isHD -> 25
+                                    else -> 15
+                                }
+                                video.copy(
+                                    sourceName = label,
+                                    directStreamURL = status.url,
+                                    streamHeaders = StreamLinkResolver.defaultHeaders(status.url),
+                                    score = video.score + bonus
+                                )
+                            }
                             RuTubeVerifyResult.EmbedOnly -> video
                             RuTubeVerifyResult.Unavailable -> null
                         }
@@ -850,6 +915,63 @@ object AutoStreamResolver {
         }.getOrElse { emptyList() }
     }
 
+    private suspend fun resolveRuTubeFullHD(
+        title: String,
+        originalTitle: String,
+        year: String,
+        isSeries: Boolean,
+        season: Int,
+        episode: Int,
+        voiceover: String,
+        durationRange: IntRange,
+        blockedIds: Set<String>
+    ): ResolvedVideo? {
+        val cleanYear = year.filter { it.isDigit() }.take(4)
+        val queries = if (isSeries) {
+            listOf(
+                "$title $season сезон $episode серия",
+                "$title S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}"
+            )
+        } else {
+            buildList {
+                if (cleanYear.length == 4) add("$title $cleanYear фильм")
+                add("$title фильм")
+            }.distinct()
+        }
+
+        val candidates = coroutineScope {
+            queries.map { q -> async { searchRuTube(q) } }.awaitAll().flatten()
+        }
+        if (candidates.isEmpty()) return null
+
+        val strict = filterAndRankStrict(
+            candidates = candidates,
+            title = title,
+            originalTitle = originalTitle,
+            year = year,
+            isSeries = isSeries,
+            season = season,
+            episode = episode,
+            voiceover = voiceover,
+            durationRange = durationRange,
+            blockedIds = blockedIds
+        ).filter { it.id.startsWith("rt_") }.take(4)
+
+        for (cand in strict) {
+            val rtId = cand.id.removePrefix("rt_")
+            val verified = verifyAndEnrichRuTubeCandidate(rtId)
+            if (verified is RuTubeVerifyResult.PlayableHLS && verified.isFullHD) {
+                return cand.copy(
+                    sourceName = "RuTube (HLS 1080p)",
+                    directStreamURL = verified.url,
+                    streamHeaders = StreamLinkResolver.defaultHeaders(verified.url),
+                    score = 458
+                )
+            }
+        }
+        return null
+    }
+
     private fun verifyAndEnrichRuTubeCandidate(videoId: String): RuTubeVerifyResult {
         val url = "https://rutube.ru/api/play/options/$videoId/?format=json&no_404=true"
         val req = Request.Builder()
@@ -897,20 +1019,22 @@ object AutoStreamResolver {
             .header("Referer", "https://rutube.ru/")
             .build()
 
-        val verified = runCatching {
+        val playlistHead = runCatching {
             client.newCall(checkReq).execute().use { resp ->
-                if (!resp.isSuccessful && resp.code != 206) return@use false
-                val src = resp.body?.source() ?: return@use false
+                if (!resp.isSuccessful && resp.code != 206) return@use ""
+                val src = resp.body?.source() ?: return@use ""
                 val buf = okio.Buffer()
-                while (buf.size < 8192L) {
-                    val read = src.read(buf, minOf(4096L, 8192L - buf.size))
+                while (buf.size < 32_768L) {
+                    val read = src.read(buf, minOf(4096L, 32_768L - buf.size))
                     if (read == -1L) break
                 }
-                String(buf.readByteArray(), Charsets.UTF_8).contains("#EXTM3U")
+                String(buf.readByteArray(), Charsets.UTF_8)
             }
-        }.getOrDefault(false)
+        }.getOrDefault("")
 
-        return if (verified) RuTubeVerifyResult.PlayableHLS(m3u8Url) else RuTubeVerifyResult.EmbedOnly
+        if (!playlistHead.contains("#EXTM3U")) return RuTubeVerifyResult.EmbedOnly
+        val (maxW, maxH) = parseHlsMaxResolution(playlistHead)
+        return RuTubeVerifyResult.PlayableHLS(m3u8Url, maxWidth = maxW, maxHeight = maxH)
     }
 
     // MARK: - VK Video API + Публичный веб-поиск

@@ -1181,10 +1181,123 @@
     return null;
   }
 
+  const RT_JUNK_WORDS = [
+    'обзор', 'трейлер', 'тизер', 'реакция', 'реакт', 'разбор', 'пересказ',
+    'интервью', 'подкаст', 'геймплей', 'gameplay', 'стрим', 'stream', 'прохождение',
+    'летсплей', 'minecraft', 'майнкрафт', 'roblox', 'роблокс', 'gta', 'нарезка',
+    'лучшие моменты', 'shorts', 'шортс', 'клип', 'эдит', 'edit', 'amv', 'пародия',
+    'аудиокнига', 'комикс', 'манга', 'объяснение', 'пасхалки', 'киногрехи', 'ляпы'
+  ];
+  const RT_STOP_WORDS = new Set(['в', 'во', 'на', 'с', 'со', 'и', 'к', 'по', 'о', 'об', 'из', 'от', 'за', 'у', 'до', 'не', 'но', 'а', 'the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'and', 'or']);
+
+  function parseHlsMaxResolution(playlist) {
+    let maxW = 0;
+    let maxH = 0;
+    const re = /RESOLUTION=(\d+)x(\d+)/gi;
+    let m;
+    while ((m = re.exec(String(playlist || ''))) !== null) {
+      const w = Number(m[1]) || 0;
+      const h = Number(m[2]) || 0;
+      if (h > maxH || (h === maxH && w > maxW)) { maxW = w; maxH = h; }
+    }
+    return { width: maxW, height: maxH };
+  }
+
+  function matchRuTubeSeriesEp(text, season, episode) {
+    const s = Number(season) || 1;
+    const e = Number(episode) || 1;
+    const t = norm(text);
+    const sxe = new RegExp('(?<![a-zа-я0-9])s0*' + s + '[\\.\\-_ ]?e0*' + e + '(?!\\d)', 'i');
+    const xf = new RegExp('(?<!\\d)0*' + s + '\\s*[xх]\\s*0*' + e + '(?!\\d)', 'i');
+    if (sxe.test(t) || xf.test(t)) return true;
+    const hasS = new RegExp('(?:(?<!\\d)0*' + s + '\\s*сез|сез[а-я.]*\\s*[:#№\\-]?\\s*0*' + s + '(?!\\d)|season\\s*0*' + s + '(?!\\d))', 'i').test(t);
+    const hasE = new RegExp('(?:(?<!\\d)0*' + e + '\\s*(?:сер|эп)|(?:сер|эп)[а-я.]*\\s*[:#№\\-]?\\s*0*' + e + '(?!\\d)|episode\\s*0*' + e + '(?!\\d))', 'i').test(t);
+    return hasS && hasE;
+  }
+
+  async function resolveRuTube1080p(item, isSeries, season, episode) {
+    if (!item || !item.title) return null;
+    const title = cleanStr(item.title);
+    const year = cleanStr(item.year).replace(/\D/g, '').slice(0, 4);
+    const q = isSeries
+      ? (title + ' ' + (Number(season) || 1) + ' сезон ' + (Number(episode) || 1) + ' серия')
+      : (title + (year.length === 4 ? (' ' + year) : '') + ' фильм');
+
+    let res;
+    try {
+      res = await window.KSBridge.fetchJson('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q) + '&page=1', {
+        headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://rutube.ru/' },
+        timeoutMs: 6000
+      });
+    } catch (_e) {
+      return null;
+    }
+    const items = res && res.ok && res.data && Array.isArray(res.data.results) ? res.data.results : [];
+    if (!items.length) return null;
+
+    const minDur = isSeries ? 1100 : 3600;
+    const maxDur = isSeries ? 5400 : 16000;
+    const reqWords = normTitle(title).split(' ').filter(function (w) { return w.length > 1 && !RT_STOP_WORDS.has(w); });
+    const reqHasYear = year.length === 4;
+    const reqHasDigit = /\d/.test(title);
+
+    const candidates = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it || !it.id || !it.title) continue;
+      const dur = Number(it.duration) || 0;
+      if (dur < minDur || dur > maxDur) continue;
+      const xt = norm(it.title);
+      if (RT_JUNK_WORDS.some(function (j) { return xt.indexOf(j) >= 0; })) continue;
+      if (reqWords.length && !reqWords.every(function (w) { return xt.indexOf(w) >= 0; })) continue;
+      if (isSeries) {
+        if (!matchRuTubeSeriesEp(xt, season, episode)) continue;
+      } else {
+        if (!reqHasDigit && new RegExp(normTitle(title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s+[2-9](?!\\d|\\s*сез|\\s*к)', 'i').test(normTitle(it.title))) continue;
+      }
+      let score = 0;
+      if (reqHasYear && xt.indexOf(year) >= 0) score += 20;
+      if (isSeries) score += 10;
+      candidates.push({ id: it.id, score: score });
+    }
+    candidates.sort(function (a, b) { return b.score - a.score; });
+
+    const top = candidates.slice(0, 4);
+    for (let i = 0; i < top.length; i++) {
+      try {
+        const opt = await window.KSBridge.fetchJson('https://rutube.ru/api/play/options/' + top[i].id + '/?format=json&no_404=true', {
+          headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://rutube.ru/' },
+          timeoutMs: 5000
+        });
+        const root = opt && opt.ok && opt.data ? opt.data : null;
+        if (!root) continue;
+        if (root.acl_access && root.acl_access.allowed === false) continue;
+        if (root.drm_info) continue;
+        if (root.detail && /subscription|подписк|premier/i.test(String(root.detail.type || '') + ' ' + String(root.detail.name || ''))) continue;
+        const bal = root.video_balancer || {};
+        const m3u8 = cleanStr(bal.m3u8 || bal.hls);
+        if (!/^https?:\/\//i.test(m3u8)) continue;
+        const pl = await window.KSBridge.fetchText(m3u8, {
+          headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://rutube.ru/', 'Range': 'bytes=0-32767' },
+          timeoutMs: 5000
+        });
+        if (!(pl.ok || pl.status === 206) || !/#EXTM3U/i.test(pl.text || '')) continue;
+        const r = parseHlsMaxResolution(pl.text);
+        if (r.height >= 1000 || r.width >= 1800) {
+          return { url: m3u8, sourceName: 'RuTube (HLS 1080p)', isHls: true, maxHeight: r.height || 1080 };
+        }
+      } catch (_e) {}
+    }
+    return null;
+  }
+
   async function resolveByKinopoisk(kpId, isSeries, season, episode, item) {
-    // Запускаем Kinobox (Veoveo/Turbo) и зеркала Collaps (nextembed / ortified / datavex / kinogram) параллельно:
-    // если Kinobox недоступен — Collaps сразу отдаёт рабочий HLS; если Kinobox отвечает в HD — предпочитаем его.
+    // Запускаем ПАРАЛЛЕЛЬНО:
+    //  - Kinobox (Veoveo/Turbo 1080p, если доступен),
+    //  - RuTube Full HD (строгий поиск 1080p HLS без DRM/рекламы),
+    //  - зеркала Collaps (nextembed / ortified / datavex / kinogram, 720p — гарантированный резерв).
     const collapsPromise = resolveDatavex(kpId, isSeries, season, episode).catch(function () { return null; });
+    const rutubePromise = resolveRuTube1080p(item, isSeries, season, episode).catch(function () { return null; });
     const kinoboxPromise = (async function () {
       const players = await fetchKinoboxPlayers(kpId);
       if (!players.length) return null;
@@ -1213,7 +1326,9 @@
       return null;
     })();
 
-    const [kb, col] = await Promise.all([kinoboxPromise, collapsPromise]);
+    const [kb, rt, col] = await Promise.all([kinoboxPromise, rutubePromise, collapsPromise]);
+    if (kb && kb.stream && kb.height >= 1000) return kb.stream;
+    if (rt && rt.url) return rt;
     if (kb && kb.stream && kb.height >= 720) return kb.stream;
     if (col && col.url) return col;
     if (kb && kb.stream) return kb.stream;

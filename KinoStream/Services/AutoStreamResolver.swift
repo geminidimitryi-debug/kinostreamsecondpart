@@ -189,13 +189,15 @@ enum AutoStreamResolver {
             }
         }
 
-        // 1.5. Прямой Kinopoisk-источник: запускаем Kinobox (Veoveo/Turbo) и зеркала Collaps
-        // (nextembed / ortified / datavex / kinogram) ПАРАЛЛЕЛЬНО.
-        // Если Kinobox недоступен (блокировка/таймаут), Collaps срабатывает мгновенно и без глобального бана;
-        // если Kinobox отвечает в HD/с выбором качества — ставим его первым, а Collaps остаётся резервом.
+        // 1.5. Прямой Kinopoisk-источник: запускаем ПАРАЛЛЕЛЬНО:
+        //  - Kinobox (Veoveo/Turbo 1080p, если доступен),
+        //  - RuTube Full HD (строгий поиск 1080p HLS без DRM/рекламы),
+        //  - зеркала Collaps (nextembed / ortified / datavex / kinogram, 720p — гарантированный резерв).
         if let kpId = kinopoiskId, preferredSource == .auto {
             let epLabel = isSeries ? " — С\(season) Э\(episode)" : ""
             let dxId = "dx_\(kpId)_\(season)_\(episode)"
+            let rtDurationRange = isSeries ? 1100...5400 : 3600...16000
+            let cleanVoice = voiceover.replacingOccurrences(of: "(Нативный HLS)", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
 
             async let kbTask = KinoboxResolver.resolveAll(
                 kpId: kpId,
@@ -211,9 +213,21 @@ enum AutoStreamResolver {
                 season: season,
                 episode: episode
             )
+            async let rtTask = resolveRuTubeFullHDWithTimeout(
+                title: title,
+                originalTitle: originalTitle,
+                year: year,
+                isSeries: isSeries,
+                season: season,
+                episode: episode,
+                voiceover: cleanVoice,
+                durationRange: rtDurationRange,
+                blockedIds: blockedIds
+            )
 
             let kbList = await kbTask
             let colResult = await colTask
+            let rtFullHD = await rtTask
 
             let mappedKB = kbList.enumerated().compactMap { idx, kb -> ResolvedVideo? in
                 let kbId = idx == 0 ? "kb_\(kpId)_\(season)_\(episode)" : "kb_\(kpId)_\(season)_\(episode)_\(idx)"
@@ -233,7 +247,7 @@ enum AutoStreamResolver {
             let dxVideo: ResolvedVideo? = colResult.map { res in
                 ResolvedVideo(
                     id: dxId,
-                    sourceName: "Прямой поток (HLS)",
+                    sourceName: "Collaps (HLS 720p)",
                     title: "\(title)\(epLabel)",
                     durationSeconds: isSeries ? 2700 : 6600,
                     embedURL: res.embedURL,
@@ -245,15 +259,29 @@ enum AutoStreamResolver {
 
             let kbBestHeight = kbList.map { $0.maxHeight }.max() ?? 0
             let kbHasQualityChoice = kbList.contains { $0.qualities.count > 1 }
-            if !mappedKB.isEmpty && (kbBestHeight >= 720 || kbHasQualityChoice) {
-                let combined = dxVideo.map { mappedKB + [$0] } ?? mappedKB
-                return Array(combined.prefix(8))
+            var assembled: [ResolvedVideo] = []
+            if !mappedKB.isEmpty && kbBestHeight >= 1000 {
+                assembled.append(contentsOf: mappedKB)
+                if let rt = rtFullHD { assembled.append(rt) }
+                if let dx = dxVideo { assembled.append(dx) }
+            } else if let rt = rtFullHD {
+                assembled.append(rt)
+                if let dx = dxVideo { assembled.append(dx) }
+                assembled.append(contentsOf: mappedKB)
+            } else if !mappedKB.isEmpty && (kbBestHeight >= 720 || kbHasQualityChoice) {
+                assembled.append(contentsOf: mappedKB)
+                if let dx = dxVideo { assembled.append(dx) }
+            } else if let dx = dxVideo {
+                assembled.append(dx)
+                assembled.append(contentsOf: mappedKB)
+            } else {
+                assembled.append(contentsOf: mappedKB)
             }
-            if let dx = dxVideo {
-                let combined = [dx] + mappedKB
-                return Array(combined.prefix(8))
+            var seenIds = Set<String>()
+            let unique = assembled.filter { seenIds.insert($0.id).inserted }
+            if !unique.isEmpty {
+                return Array(unique.prefix(8))
             }
-            if !mappedKB.isEmpty { return mappedKB }
         }
 
         // 1.7. Встроенный оверрайд для сериалов, если Kinobox/Collaps не сработали
@@ -364,16 +392,20 @@ enum AutoStreamResolver {
                     if video.id.hasPrefix("rt_") {
                         let rtId = String(video.id.dropFirst(3))
                         switch await verifyAndEnrichRuTube(videoId: rtId) {
-                        case .playableHLS(let hls):
+                        case .playableHLS(let hls, let maxW, let maxH):
+                            let isFullHD = maxH >= 1000 || maxW >= 1800
+                            let isHD = isFullHD || maxH >= 700 || maxW >= 1200
+                            let label = isFullHD ? "RuTube (HLS 1080p)" : (isHD ? "RuTube (HLS 720p)" : "RuTube (Нативный HLS)")
+                            let bonus = isFullHD ? 40 : (isHD ? 25 : 15)
                             return ResolvedVideo(
                                 id: video.id,
-                                sourceName: "RuTube (Нативный HLS)",
+                                sourceName: label,
                                 title: video.title,
                                 durationSeconds: video.durationSeconds,
                                 embedURL: video.embedURL,
                                 directStreamURL: hls,
                                 streamHeaders: StreamLinkResolver.defaultHeaders(for: hls),
-                                score: video.score + 25
+                                score: video.score + bonus
                             )
                         case .embedOnly:
                             return video
@@ -947,9 +979,131 @@ enum AutoStreamResolver {
     }
 
     private enum RuTubeVerifyResult {
-        case playableHLS(URL)
+        case playableHLS(URL, maxWidth: Int, maxHeight: Int)
         case embedOnly
         case unavailable
+    }
+
+    private static let hlsResolutionRegex = try? NSRegularExpression(
+        pattern: #"RESOLUTION=(\d+)x(\d+)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func parseHlsMaxResolution(from playlist: String) -> (width: Int, height: Int) {
+        guard let regex = hlsResolutionRegex else { return (0, 0) }
+        let ns = playlist as NSString
+        var maxW = 0
+        var maxH = 0
+        for m in regex.matches(in: playlist, range: NSRange(location: 0, length: ns.length)) {
+            let w = Int(ns.substring(with: m.range(at: 1))) ?? 0
+            let h = Int(ns.substring(with: m.range(at: 2))) ?? 0
+            if h > maxH || (h == maxH && w > maxW) {
+                maxW = w
+                maxH = h
+            }
+        }
+        return (maxW, maxH)
+    }
+
+    private static func resolveRuTubeFullHDWithTimeout(
+        title: String,
+        originalTitle: String,
+        year: String,
+        isSeries: Bool,
+        season: Int,
+        episode: Int,
+        voiceover: String,
+        durationRange: ClosedRange<Int>,
+        blockedIds: Set<String>
+    ) async -> ResolvedVideo? {
+        await withTaskGroup(of: ResolvedVideo?.self) { group in
+            group.addTask {
+                await resolveRuTubeFullHD(
+                    title: title,
+                    originalTitle: originalTitle,
+                    year: year,
+                    isSeries: isSeries,
+                    season: season,
+                    episode: episode,
+                    voiceover: voiceover,
+                    durationRange: durationRange,
+                    blockedIds: blockedIds
+                )
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(8))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static func resolveRuTubeFullHD(
+        title: String,
+        originalTitle: String,
+        year: String,
+        isSeries: Bool,
+        season: Int,
+        episode: Int,
+        voiceover: String,
+        durationRange: ClosedRange<Int>,
+        blockedIds: Set<String>
+    ) async -> ResolvedVideo? {
+        let cleanYear = String(year.filter { $0.isNumber }.prefix(4))
+        var queries: [String] = []
+        if isSeries {
+            queries = [
+                "\(title) \(season) сезон \(episode) серия",
+                String(format: "%@ S%02dE%02d", title, season, episode)
+            ]
+        } else {
+            if cleanYear.count == 4 { queries.append("\(title) \(cleanYear) фильм") }
+            queries.append("\(title) фильм")
+        }
+
+        var candidates: [ResolvedVideo] = []
+        await withTaskGroup(of: [ResolvedVideo].self) { group in
+            for q in queries {
+                group.addTask { await searchRuTube(query: q) }
+            }
+            for await batch in group {
+                candidates.append(contentsOf: batch)
+            }
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        let strict = filterAndRankStrict(
+            candidates: candidates,
+            title: title,
+            originalTitle: originalTitle,
+            year: year,
+            isSeries: isSeries,
+            season: season,
+            episode: episode,
+            voiceover: voiceover,
+            durationRange: durationRange,
+            blockedIds: blockedIds
+        ).filter { $0.id.hasPrefix("rt_") }.prefix(4)
+
+        for cand in strict {
+            let rtId = String(cand.id.dropFirst(3))
+            if case .playableHLS(let hls, let maxW, let maxH) = await verifyAndEnrichRuTube(videoId: rtId),
+               (maxH >= 1000 || maxW >= 1800) {
+                return ResolvedVideo(
+                    id: cand.id,
+                    sourceName: "RuTube (HLS 1080p)",
+                    title: cand.title,
+                    durationSeconds: cand.durationSeconds,
+                    embedURL: cand.embedURL,
+                    directStreamURL: hls,
+                    streamHeaders: StreamLinkResolver.defaultHeaders(for: hls),
+                    score: 458
+                )
+            }
+        }
+        return nil
     }
 
     /// Проверяет доступность ролика (отсекает платные подписки PREMIER/DRM) и достаёт прямой .m3u8
@@ -1008,7 +1162,8 @@ enum AutoStreamResolver {
             return .embedOnly
         }
 
-        return .playableHLS(m3u8URL)
+        let res = parseHlsMaxResolution(from: text)
+        return .playableHLS(m3u8URL, maxWidth: res.width, maxHeight: res.height)
     }
 
     // MARK: - VK Video API + Публичный веб-поиск без токена
