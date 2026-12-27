@@ -109,10 +109,16 @@ extension View {
     /// однотонным вариантом для более старых версий iOS.
     @ViewBuilder
     func kpGlass<S: InsettableShape>(in shape: S) -> some View {
+        #if compiler(>=6.2)
+        // iOS 26 SDK (Xcode 26). На более старых Xcode (в т.ч. на Intel-маках с Xcode 15/16)
+        // этот символ отсутствует в SDK, поэтому ветка полностью исключается на этапе компиляции.
         if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: shape)
         } else {
             self.background(.ultraThinMaterial, in: shape)
         }
+        #else
+        self.background(.ultraThinMaterial, in: shape)
+        #endif
     }
 }

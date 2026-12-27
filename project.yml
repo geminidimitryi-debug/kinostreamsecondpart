@@ -42,3 +42,7 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
+        # Сборка и запуск в симуляторе и на Intel-маках (x86_64), и на Apple Silicon (arm64).
+        "ARCHS[sdk=iphonesimulator*]": "x86_64 arm64"
+        ONLY_ACTIVE_ARCH: NO
+        SUPPORTS_MACCATALYST: NO

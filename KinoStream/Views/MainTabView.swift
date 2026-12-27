@@ -9,6 +9,7 @@ struct MainTabView: View {
     init() {
         // На iOS 26/27 не переопределяем фон таб-бара: система сама рисует
         // нативный Liquid Glass. Непрозрачный фон оставляем только для старых iOS.
+        #if compiler(>=6.2)
         if #unavailable(iOS 26.0) {
             let appearance = UITabBarAppearance()
             appearance.configureWithOpaqueBackground()
@@ -16,6 +17,14 @@ struct MainTabView: View {
             UITabBar.appearance().standardAppearance = appearance
             UITabBar.appearance().scrollEdgeAppearance = appearance
         }
+        #else
+        // Старый Xcode/Intel-мак: без Liquid Glass всегда используем непрозрачный таб-бар.
+        let appearance = UITabBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = UIColor(KPTheme.background)
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
+        #endif
     }
 
     var body: some View {
