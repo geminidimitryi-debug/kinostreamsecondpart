@@ -106,7 +106,6 @@ object AutoStreamResolver {
     }
 
     @Volatile
-    private var datavexCooldownUntilMs: Long = 0L
 
     private fun hasUserOverriddenTemplate(title: String, originalTitle: String): Boolean {
         val combined = normalize("$title $originalTitle")
@@ -212,20 +211,43 @@ object AutoStreamResolver {
             }
         }
 
-        // 1.5. Прямой Kinopoisk-источник: сначала Kinobox (Veoveo до 1080p HLS / Turbo MP4 с выбором качества),
-        // затем Collaps/datavex как резерв. Раньше datavex возвращал единственный поток (часто 480–720p)
-        // и Kinobox вообще не запускался — поэтому качества выше 720p не было.
+        // 1.5. Прямой Kinopoisk-источник: запускаем Kinobox (Veoveo/Turbo) и зеркала Collaps
+        // (nextembed / ortified / datavex / kinogram) ПАРАЛЛЕЛЬНО.
+        // Если Kinobox недоступен (блокировка/таймаут), Collaps срабатывает мгновенно и без глобального бана;
+        // если Kinobox отвечает в HD/с выбором качества — ставим его первым, а Collaps остаётся резервом.
         if (kinopoiskId != null && preferredSource == MediaSourcePreference.AUTO) {
             val epLabel = if (isSeries) " — С$season Э$episode" else ""
-            val kbList = withTimeoutOrNull(22_000L) {
-                KinoboxResolver.resolveAll(
-                    kpId = kinopoiskId,
-                    isSeries = isSeries,
-                    season = season,
-                    episode = episode,
-                    originalTitle = originalTitle
-                )
-            }.orEmpty()
+            val dxId = "dx_${kinopoiskId}_${season}_$episode"
+
+            val (kbList, colResult) = coroutineScope {
+                val kbDeferred = async {
+                    withTimeoutOrNull(12_000L) {
+                        KinoboxResolver.resolveAll(
+                            kpId = kinopoiskId,
+                            isSeries = isSeries,
+                            season = season,
+                            episode = episode,
+                            originalTitle = originalTitle
+                        )
+                    }.orEmpty()
+                }
+                val colDeferred = async {
+                    if (blockedIds.contains(dxId)) {
+                        null
+                    } else {
+                        withTimeoutOrNull(15_000L) {
+                            StreamLinkResolver.resolveCollaps(
+                                kpId = kinopoiskId,
+                                isSeries = isSeries,
+                                season = season,
+                                episode = episode
+                            )
+                        }
+                    }
+                }
+                kbDeferred.await() to colDeferred.await()
+            }
+
             val mappedKB = kbList.mapIndexedNotNull { idx, kb ->
                 val kbId = if (idx == 0) "kb_${kinopoiskId}_${season}_$episode" else "kb_${kinopoiskId}_${season}_${episode}_$idx"
                 if (blockedIds.contains(kbId)) return@mapIndexedNotNull null
@@ -241,40 +263,27 @@ object AutoStreamResolver {
                     score = 460 - idx
                 )
             }
+            val dxVideo = colResult?.let { res ->
+                ResolvedVideo(
+                    id = dxId,
+                    sourceName = "Прямой поток (HLS)",
+                    title = "$title$epLabel",
+                    durationSeconds = if (isSeries) 2700 else 6600,
+                    embedURL = res.embedUrl,
+                    directStreamURL = res.link.url,
+                    streamHeaders = res.link.headers,
+                    score = 455
+                )
+            }
+
             val kbBestHeight = kbList.maxOfOrNull { it.maxHeight } ?: 0
             val kbHasQualityChoice = kbList.any { it.qualities.size > 1 }
             if (mappedKB.isNotEmpty() && (kbBestHeight >= 720 || kbHasQualityChoice)) {
-                return@withContext mappedKB
+                val combined = if (dxVideo != null) mappedKB + dxVideo else mappedKB
+                return@withContext combined.take(8)
             }
-
-            // Если Kinobox дал только SD (или пусто) — пробуем Collaps/datavex как дополнительный/резервный источник.
-            val dxId = "dx_${kinopoiskId}_${season}_$episode"
-            if (!blockedIds.contains(dxId) && System.currentTimeMillis() >= datavexCooldownUntilMs) {
-                val dxUrl = if (isSeries) {
-                    "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-                } else {
-                    "https://api.datavex.ws/embed/kp/$kinopoiskId?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-                }
-                val resolved = withTimeoutOrNull(if (mappedKB.isEmpty()) 8_000L else 6_000L) {
-                    StreamLinkResolver.resolve(dxUrl, season = season, episode = episode)
-                }
-                if (resolved != null) {
-                    val dx = ResolvedVideo(
-                        id = dxId,
-                        sourceName = "Прямой поток (HLS)",
-                        title = "$title$epLabel",
-                        durationSeconds = if (isSeries) 2700 else 6600,
-                        embedURL = dxUrl,
-                        directStreamURL = resolved.url,
-                        streamHeaders = resolved.headers,
-                        score = 455
-                    )
-                    // Если Kinobox нашёл только SD — ставим datavex первым, иначе Kinobox-поток остаётся основным.
-                    val combined = if (mappedKB.isEmpty() || kbBestHeight < 720) listOf(dx) + mappedKB else mappedKB + dx
-                    return@withContext combined.take(8)
-                } else {
-                    datavexCooldownUntilMs = System.currentTimeMillis() + 90_000L
-                }
+            if (dxVideo != null) {
+                return@withContext (listOf(dxVideo) + mappedKB).take(8)
             }
             if (mappedKB.isNotEmpty()) return@withContext mappedKB
         }
@@ -330,7 +339,7 @@ object AutoStreamResolver {
             }.awaitAll().flatten()
         }
 
-        val strictResults = filterAndRankStrict(
+        var strictResults = filterAndRankStrict(
             candidates = allCandidates,
             title = title,
             originalTitle = originalTitle,
@@ -342,6 +351,35 @@ object AutoStreamResolver {
             durationRange = durationRange,
             blockedIds = blockedIds
         )
+
+        // Для коротких советских/анимационных мультфильмов (например, 8–20 минут на RuTube),
+        // которых нет в Collaps, делаем запасной поиск с расширенным диапазоном длительности.
+        if (strictResults.isEmpty() && !isSeries) {
+            val relaxedRange = 300..16000
+            val extraCandidates = coroutineScope {
+                queries.take(2).map { query ->
+                    async {
+                        searchPlatforms(
+                            query = query,
+                            minDuration = relaxedRange.first,
+                            preferredSource = preferredSource
+                        )
+                    }
+                }.awaitAll().flatten()
+            }
+            strictResults = filterAndRankStrict(
+                candidates = allCandidates + extraCandidates,
+                title = title,
+                originalTitle = originalTitle,
+                year = year,
+                isSeries = isSeries,
+                season = season,
+                episode = episode,
+                voiceover = cleanVoiceover,
+                durationRange = relaxedRange,
+                blockedIds = blockedIds
+            )
+        }
 
         // Проверяем топ-8 кандидатов RuTube на реальную воспроизводимость (убираем платные PREMIER/DRM/недоступные!)
         val topStrict = strictResults.take(8)

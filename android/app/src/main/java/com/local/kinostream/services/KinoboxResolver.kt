@@ -38,10 +38,13 @@ object KinoboxResolver {
 
     private val client: OkHttpClient by lazy {
         HttpClientProvider.client.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .build()
     }
+
+    @Volatile
+    private var playersCooldownUntilMs: Long = 0L
 
     private data class KbPlayer(val type: String, val iframeUrl: String)
     private data class CachedPlayers(val ts: Long, val players: List<KbPlayer>)
@@ -88,6 +91,10 @@ object KinoboxResolver {
         playersCache[kpId]?.let { cached ->
             if (now() - cached.ts < CACHE_TTL_MS) return cached.players
         }
+        // Если оба домена Kinobox (fbphdplay.top / api.kinobox.tv) недавно не отвечали —
+        // не ждём таймаут на каждом открытии фильма.
+        if (now() < playersCooldownUntilMs) return emptyList()
+        var allNetworkFailed = true
         for (base in PLAYER_BASES) {
             val sep = if (base.contains("?")) "&" else "?"
             val res = httpGet(
@@ -95,6 +102,7 @@ object KinoboxResolver {
                 mapOf("Accept" to "application/json", "Referer" to "https://fbphdplay.top/"),
                 maxBytes = 512_000L
             ) ?: continue
+            allNetworkFailed = false
             if (res.first !in 200..299) continue
             val arr = runCatching { JSONObject(res.second).optJSONArray("data") }.getOrNull() ?: continue
             val out = mutableListOf<KbPlayer>()
@@ -106,9 +114,13 @@ object KinoboxResolver {
                 }
             }
             if (out.isNotEmpty()) {
+                playersCooldownUntilMs = 0L
                 playersCache[kpId] = CachedPlayers(now(), out)
                 return out
             }
+        }
+        if (allNetworkFailed) {
+            playersCooldownUntilMs = now() + 180_000L
         }
         return emptyList()
     }

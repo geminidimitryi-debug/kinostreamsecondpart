@@ -113,8 +113,6 @@ enum AutoStreamResolver {
         pattern: #"(?<!\d)(19\d{2}|20[0-2]\d)(?!\d)"#
     )
 
-    private static var datavexCooldownUntil: TimeInterval = 0
-
     static func resolve(
         title: String,
         originalTitle: String,
@@ -191,18 +189,32 @@ enum AutoStreamResolver {
             }
         }
 
-        // 1.5. Прямой Kinopoisk-источник: сначала Kinobox (Veoveo до 1080p HLS / Turbo MP4 с выбором качества),
-        // затем Collaps/datavex как резерв. Раньше datavex возвращал единственный поток (часто 480–720p)
-        // и Kinobox вообще не запускался — поэтому качества выше 720p не было.
+        // 1.5. Прямой Kinopoisk-источник: запускаем Kinobox (Veoveo/Turbo) и зеркала Collaps
+        // (nextembed / ortified / datavex / kinogram) ПАРАЛЛЕЛЬНО.
+        // Если Kinobox недоступен (блокировка/таймаут), Collaps срабатывает мгновенно и без глобального бана;
+        // если Kinobox отвечает в HD/с выбором качества — ставим его первым, а Collaps остаётся резервом.
         if let kpId = kinopoiskId, preferredSource == .auto {
             let epLabel = isSeries ? " — С\(season) Э\(episode)" : ""
-            let kbList = await KinoboxResolver.resolveAll(
+            let dxId = "dx_\(kpId)_\(season)_\(episode)"
+
+            async let kbTask = KinoboxResolver.resolveAll(
                 kpId: kpId,
                 isSeries: isSeries,
                 season: season,
                 episode: episode,
                 originalTitle: originalTitle
             )
+            async let colTask = resolveCollapsIfAllowed(
+                blocked: blockedIds.contains(dxId),
+                kpId: kpId,
+                isSeries: isSeries,
+                season: season,
+                episode: episode
+            )
+
+            let kbList = await kbTask
+            let colResult = await colTask
+
             let mappedKB = kbList.enumerated().compactMap { idx, kb -> ResolvedVideo? in
                 let kbId = idx == 0 ? "kb_\(kpId)_\(season)_\(episode)" : "kb_\(kpId)_\(season)_\(episode)_\(idx)"
                 if blockedIds.contains(kbId) { return nil }
@@ -218,35 +230,28 @@ enum AutoStreamResolver {
                     score: 460 - idx
                 )
             }
+            let dxVideo: ResolvedVideo? = colResult.map { res in
+                ResolvedVideo(
+                    id: dxId,
+                    sourceName: "Прямой поток (HLS)",
+                    title: "\(title)\(epLabel)",
+                    durationSeconds: isSeries ? 2700 : 6600,
+                    embedURL: res.embedURL,
+                    directStreamURL: res.link.url,
+                    streamHeaders: res.link.headers,
+                    score: 455
+                )
+            }
+
             let kbBestHeight = kbList.map { $0.maxHeight }.max() ?? 0
             let kbHasQualityChoice = kbList.contains { $0.qualities.count > 1 }
             if !mappedKB.isEmpty && (kbBestHeight >= 720 || kbHasQualityChoice) {
-                return mappedKB
+                let combined = dxVideo.map { mappedKB + [$0] } ?? mappedKB
+                return Array(combined.prefix(8))
             }
-
-            // Если Kinobox дал только SD (или пусто) — пробуем Collaps/datavex как дополнительный/резервный источник.
-            let dxId = "dx_\(kpId)_\(season)_\(episode)"
-            if !blockedIds.contains(dxId), Date().timeIntervalSince1970 >= datavexCooldownUntil {
-                let dxStr = isSeries
-                    ? "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&season=\(season)&episode=\(episode)&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-                    : "https://api.datavex.ws/embed/kp/\(kpId)?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-                if let dxURL = URL(string: dxStr),
-                   let resolved = await StreamLinkResolver.resolve(url: dxURL, season: season, episode: episode) {
-                    let dx = ResolvedVideo(
-                        id: dxId,
-                        sourceName: "Прямой поток (HLS)",
-                        title: "\(title)\(epLabel)",
-                        durationSeconds: isSeries ? 2700 : 6600,
-                        embedURL: dxURL,
-                        directStreamURL: resolved.url,
-                        streamHeaders: resolved.headers,
-                        score: 455
-                    )
-                    let combined = (mappedKB.isEmpty || kbBestHeight < 720) ? [dx] + mappedKB : mappedKB + [dx]
-                    return Array(combined.prefix(8))
-                } else {
-                    datavexCooldownUntil = Date().timeIntervalSince1970 + 90
-                }
+            if let dx = dxVideo {
+                let combined = [dx] + mappedKB
+                return Array(combined.prefix(8))
             }
             if !mappedKB.isEmpty { return mappedKB }
         }
@@ -303,7 +308,7 @@ enum AutoStreamResolver {
             }
         }
 
-        let strictResults = filterAndRankStrict(
+        var strictResults = filterAndRankStrict(
             candidates: allCandidates,
             title: title,
             originalTitle: originalTitle,
@@ -315,6 +320,39 @@ enum AutoStreamResolver {
             durationRange: durationRange,
             blockedIds: blockedIds
         )
+
+        // Для коротких советских/анимационных мультфильмов (например, 8–20 минут на RuTube),
+        // которых нет в Collaps, делаем запасной поиск с расширенным диапазоном длительности.
+        if strictResults.isEmpty && !isSeries {
+            let relaxedRange = 300...16000
+            var relaxedCandidates = allCandidates
+            await withTaskGroup(of: [ResolvedVideo].self) { group in
+                for query in queries.prefix(2) {
+                    group.addTask {
+                        await searchPlatforms(
+                            query: query,
+                            minDuration: relaxedRange.lowerBound,
+                            preferredSource: preferredSource
+                        )
+                    }
+                }
+                for await batch in group {
+                    relaxedCandidates.append(contentsOf: batch)
+                }
+            }
+            strictResults = filterAndRankStrict(
+                candidates: relaxedCandidates,
+                title: title,
+                originalTitle: originalTitle,
+                year: year,
+                isSeries: isSeries,
+                season: season,
+                episode: episode,
+                voiceover: cleanVoiceover,
+                durationRange: relaxedRange,
+                blockedIds: blockedIds
+            )
+        }
 
         // Проверяем топ-8 кандидатов на воспроизводимость и достаём прямой HLS (.m3u8), отсекая платные подписки PREMIER/DRM
         let topStrict = Array(strictResults.prefix(8))
@@ -380,6 +418,22 @@ enum AutoStreamResolver {
     }
 
     // MARK: - Персональный сайт для «Бесстыжих» и других сериалов
+
+    private static func resolveCollapsIfAllowed(
+        blocked: Bool,
+        kpId: Int,
+        isSeries: Bool,
+        season: Int,
+        episode: Int
+    ) async -> (link: ResolvedStreamLink, embedURL: URL)? {
+        if blocked { return nil }
+        return await StreamLinkResolver.resolveCollaps(
+            kpId: kpId,
+            isSeries: isSeries,
+            season: season,
+            episode: episode
+        )
+    }
 
     private static func hasUserOverriddenTemplate(title: String, originalTitle: String) -> Bool {
         let combined = normalize("\(title) \(originalTitle)")

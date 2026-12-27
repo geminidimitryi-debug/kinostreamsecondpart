@@ -23,8 +23,22 @@ enum KinoboxResolver {
     private final class CacheStore {
         private let lock = NSLock()
         private var players: [Int: (Date, [[String: Any]])] = [:]
+        private var playersCooldownUntil: Date = .distantPast
         private var veoveo: [String: (Date, [[String: Any]])] = [:]
         private var turbo: [String: (Date, [String: Any])] = [:]
+
+        func isPlayersOnCooldown() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return Date() < playersCooldownUntil
+        }
+        func markPlayersUnreachable(seconds: TimeInterval) {
+            lock.lock(); defer { lock.unlock() }
+            playersCooldownUntil = Date().addingTimeInterval(seconds)
+        }
+        func clearPlayersCooldown() {
+            lock.lock(); defer { lock.unlock() }
+            playersCooldownUntil = .distantPast
+        }
 
         func getPlayers(_ kpId: Int) -> [[String: Any]]? {
             lock.lock(); defer { lock.unlock() }
@@ -74,21 +88,31 @@ enum KinoboxResolver {
 
     private static func fetchPlayers(kpId: Int) async -> [[String: Any]] {
         if let cached = cache.getPlayers(kpId) { return cached }
+        // Если оба домена Kinobox (fbphdplay.top / api.kinobox.tv) недавно не отвечали —
+        // не ждём таймаут на каждом открытии фильма.
+        if cache.isPlayersOnCooldown() { return [] }
+        var hadNetworkFailure = true
         for base in playerBases {
             let sep = base.contains("?") ? "&" : "?"
             guard let url = URL(string: base + sep + "kinopoisk=\(kpId)") else { continue }
             guard let (code, body) = await httpGet(url, headers: [
                 "Accept": "application/json",
                 "Referer": "https://fbphdplay.top/"
-            ]), (200...299).contains(code) else { continue }
+            ], timeout: 4.5) else { continue }
+            hadNetworkFailure = false
+            guard (200...299).contains(code) else { continue }
             guard let data = body.data(using: .utf8),
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let list = root["data"] as? [[String: Any]] else { continue }
             let valid = list.filter { ($0["iframeUrl"] as? String)?.hasPrefix("http") == true }
             if !valid.isEmpty {
+                cache.clearPlayersCooldown()
                 cache.setPlayers(kpId, valid)
                 return valid
             }
+        }
+        if hadNetworkFailure {
+            cache.markPlayersUnreachable(seconds: 180)
         }
         return []
     }

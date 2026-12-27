@@ -295,13 +295,80 @@ object StreamLinkResolver {
         return null
     }
 
-    // MARK: - Datavex embed
+    // MARK: - Collaps / Datavex embed (с рабочими зеркалами)
+
+    val COLLAPS_BASES = listOf(
+        "https://api.nextembed.ws/embed/kp/",
+        "https://api.ortified.ws/embed/kp/",
+        "https://api.datavex.ws/embed/kp/",
+        "https://api.kinogram.best/embed/kp/"
+    )
+
+    data class CollapsResolved(
+        val link: ResolvedStreamLink,
+        val embedUrl: String
+    )
+
+    private sealed class CollapsFetchResult {
+        data class Success(val link: ResolvedStreamLink, val embedUrl: String) : CollapsFetchResult()
+        data object NotFound : CollapsFetchResult()
+        data object RateLimited : CollapsFetchResult()
+        data object TransientError : CollapsFetchResult()
+    }
+
+    @Volatile
+    private var collapsCooldownUntilMs: Long = 0L
+
+    suspend fun resolveCollaps(
+        kpId: Int,
+        isSeries: Boolean,
+        season: Int,
+        episode: Int
+    ): CollapsResolved? = withContext(Dispatchers.IO) {
+        if (System.currentTimeMillis() < collapsCooldownUntilMs) return@withContext null
+
+        var allRateLimited = true
+        var sawRateLimit = false
+
+        for (base in COLLAPS_BASES) {
+            val embedURL = if (isSeries) {
+                "${base}$kpId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+            } else {
+                "${base}$kpId?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+            }
+            when (val res = resolveDatavexWithStatus(embedURL, season, episode, referer = null)) {
+                is CollapsFetchResult.Success -> {
+                    collapsCooldownUntilMs = 0L
+                    return@withContext CollapsResolved(res.link, res.embedUrl)
+                }
+                CollapsFetchResult.NotFound -> {
+                    // Тайтл отсутствует в базе Collaps — глобальный cooldown не нужен.
+                    return@withContext null
+                }
+                CollapsFetchResult.RateLimited -> {
+                    sawRateLimit = true
+                }
+                CollapsFetchResult.TransientError -> {
+                    allRateLimited = false
+                }
+            }
+        }
+
+        if (sawRateLimit && allRateLimited) {
+            collapsCooldownUntilMs = System.currentTimeMillis() + 60_000L
+        }
+        null
+    }
 
     private fun isDatavexEmbed(urlStr: String): Boolean {
         val uri = runCatching { Uri.parse(urlStr) }.getOrNull() ?: return false
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.path?.lowercase().orEmpty()
-        return host.contains("datavex") && path.contains("/embed/")
+        if (!path.contains("/embed/")) return false
+        return host.contains("datavex")
+            || host.contains("nextembed")
+            || host.contains("ortified")
+            || host.contains("kinogram")
     }
 
     private fun resolveDatavex(
@@ -310,6 +377,18 @@ object StreamLinkResolver {
         episode: Int,
         referer: String?
     ): ResolvedStreamLink? {
+        return when (val res = resolveDatavexWithStatus(embedURL, season, episode, referer)) {
+            is CollapsFetchResult.Success -> res.link
+            else -> null
+        }
+    }
+
+    private fun resolveDatavexWithStatus(
+        embedURL: String,
+        season: Int,
+        episode: Int,
+        referer: String?
+    ): CollapsFetchResult {
         var targetSeason = season
         var targetEpisode = episode
 
@@ -318,61 +397,47 @@ object StreamLinkResolver {
             uri.getQueryParameter("episode")?.toIntOrNull()?.takeIf { it > 0 }?.let { targetEpisode = it }
         }
 
-        // api.datavex.ws отвечает 422 при недоступности — сразу сдаёмся и отдаём управление Kinobox (Veoveo 1080p HLS),
-        // чтобы пользователь не ждал лишние секунды.
-        var raw = ""
-        for (attempt in 0 until 2) {
-            val req = Request.Builder()
-                .url(embedURL)
-                .header("User-Agent", MOBILE_USER_AGENT)
-                .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
-                .header("Referer", referer ?: embedURL)
+        val req = Request.Builder()
+            .url(embedURL)
+            .header("User-Agent", MOBILE_USER_AGENT)
+            .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
+            .header("Referer", referer ?: embedURL)
+            .build()
+
+        val result = runCatching {
+            HttpClientProvider.client.newBuilder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(7, TimeUnit.SECONDS)
                 .build()
-
-            val result = runCatching {
-                HttpClientProvider.client.newBuilder()
-                    .connectTimeout(5, TimeUnit.SECONDS)
-                    .readTimeout(6, TimeUnit.SECONDS)
-                    .build()
-                    .newCall(req).execute().use { resp ->
-                        val code = resp.code
-                        if (code !in 200..299) return@use code to ""
-                        val bytes = resp.body?.bytes() ?: return@use code to ""
-                        code to decodeBody(bytes, resp.header("Content-Type"))
-                    }
-            }.getOrNull()
-
-            if (result != null) {
-                val (code, body) = result
-                if (body.isNotEmpty()) {
-                    raw = body
-                    break
+                .newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    if (code !in 200..299) return@use code to ""
+                    val bytes = resp.body?.bytes() ?: return@use code to ""
+                    code to decodeBody(bytes, resp.header("Content-Type"))
                 }
-                val retryable = code == 429 || code == 408 || code in 500..599
-                if (!retryable) break
-            }
-            if (attempt < 1) {
-                try {
-                    Thread.sleep(250L)
-                } catch (_: InterruptedException) {
-                    break
-                }
-            }
-        }
+        }.getOrNull() ?: return CollapsFetchResult.TransientError
 
-        if (raw.isEmpty()) return null
+        val (code, raw) = result
+        if (code == 404) return CollapsFetchResult.NotFound
+        if (code == 422 || code == 429) return CollapsFetchResult.RateLimited
+        if (code !in 200..299 || raw.isEmpty()) return CollapsFetchResult.TransientError
 
         val seasonsJSON = extractDatavexSeasonsJSON(raw)
         if (seasonsJSON != null) {
-            val streamURL = selectDatavexStream(seasonsJSON, targetSeason, targetEpisode) ?: return null
-            return makeVerifiedDatavexLink(streamURL, embedURL)
+            val streamURL = selectDatavexStream(seasonsJSON, targetSeason, targetEpisode)
+                ?: return CollapsFetchResult.NotFound
+            val link = makeVerifiedDatavexLink(streamURL, embedURL)
+                ?: return CollapsFetchResult.TransientError
+            return CollapsFetchResult.Success(link, embedURL)
         }
 
         val candidates = extractStreamURLs(raw, embedURL)
         for (candidate in candidates.take(4)) {
-            makeVerifiedDatavexLink(candidate, embedURL)?.let { return it }
+            makeVerifiedDatavexLink(candidate, embedURL)?.let {
+                return CollapsFetchResult.Success(it, embedURL)
+            }
         }
-        return null
+        return CollapsFetchResult.NotFound
     }
 
     private fun extractDatavexSeasonsJSON(html: String): String? {
@@ -428,6 +493,18 @@ object StreamLinkResolver {
                 if (eObj.optInt("episode", -1) == episode || eObj.optString("episode") == episode.toString()) {
                     matchedEpisode = eObj
                     break
+                }
+            }
+            // Поддержка сквозной нумерации серий (например, «Кухня» 2 сезон: 21..40).
+            if (matchedEpisode == null && episode >= 1 && episodes.length() > 0) {
+                val list = mutableListOf<JSONObject>()
+                for (i in 0 until episodes.length()) {
+                    episodes.optJSONObject(i)?.let { list.add(it) }
+                }
+                list.sortBy { it.optInt("episode", 0) }
+                val firstEp = list.firstOrNull()?.optInt("episode", 0) ?: 0
+                if (firstEp > 1 && episode <= list.size) {
+                    matchedEpisode = list[episode - 1]
                 }
             }
             val hls = matchedEpisode?.optString("hls").orEmpty()

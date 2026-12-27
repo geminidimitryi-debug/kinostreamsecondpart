@@ -21,12 +21,12 @@
     EMAIL_HINT: 'Коды подтверждения отправляет сервер на ноутбуке через Яндекс Почту (server/config.json).',
 
     // Источники видео
-    DATA_VEX_BASE: 'https://api.kinogram.best/embed/kp/',
+    DATA_VEX_BASE: 'https://api.nextembed.ws/embed/kp/',
     COLLAPS_BASES: [
-      'https://api.kinogram.best/embed/kp/',
       'https://api.nextembed.ws/embed/kp/',
       'https://api.ortified.ws/embed/kp/',
-      'https://api.datavex.ws/embed/kp/'
+      'https://api.datavex.ws/embed/kp/',
+      'https://api.kinogram.best/embed/kp/'
     ],
     KINOBOX_BASES: [
       'https://fbphdplay.top/api/players',

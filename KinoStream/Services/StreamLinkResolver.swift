@@ -308,15 +308,99 @@ enum StreamLinkResolver {
         return nil
     }
 
-    // MARK: - Datavex embed
+    // MARK: - Collaps / Datavex embed (с рабочими зеркалами)
+
+    static let collapsBases: [String] = [
+        "https://api.nextembed.ws/embed/kp/",
+        "https://api.ortified.ws/embed/kp/",
+        "https://api.datavex.ws/embed/kp/",
+        "https://api.kinogram.best/embed/kp/"
+    ]
+
+    private enum CollapsFetchResult {
+        case success(ResolvedStreamLink, URL)
+        case notFound
+        case rateLimited
+        case transientError
+    }
+
+    private final class CollapsCooldown {
+        private let lock = NSLock()
+        private var until: Date = .distantPast
+
+        func isActive() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return Date() < until
+        }
+        func set(seconds: TimeInterval) {
+            lock.lock(); defer { lock.unlock() }
+            until = Date().addingTimeInterval(seconds)
+        }
+        func clear() {
+            lock.lock(); defer { lock.unlock() }
+            until = .distantPast
+        }
+    }
+    private static let collapsCooldown = CollapsCooldown()
+
+    static func resolveCollaps(
+        kpId: Int,
+        isSeries: Bool,
+        season: Int,
+        episode: Int
+    ) async -> (link: ResolvedStreamLink, embedURL: URL)? {
+        if collapsCooldown.isActive() { return nil }
+
+        var allRateLimited = true
+        var sawRateLimit = false
+        var sawNotFound = false
+
+        for base in collapsBases {
+            let urlStr = isSeries
+                ? "\(base)\(kpId)?theme=2&season=\(season)&episode=\(episode)&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                : "\(base)\(kpId)?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+            guard let embedURL = URL(string: urlStr) else { continue }
+
+            let result = await resolveDatavexWithStatus(
+                embedURL: embedURL,
+                season: season,
+                episode: episode,
+                referer: nil
+            )
+            switch result {
+            case .success(let link, let usedURL):
+                collapsCooldown.clear()
+                return (link, usedURL)
+            case .notFound:
+                // Тайтл отсутствует в базе Collaps — остальные зеркала обычно тоже отдадут 404,
+                // и глобальный cooldown ставить НЕ нужно.
+                sawNotFound = true
+                allRateLimited = false
+                if sawNotFound { return nil }
+            case .rateLimited:
+                sawRateLimit = true
+            case .transientError:
+                allRateLimited = false
+            }
+        }
+
+        if sawRateLimit && allRateLimited {
+            collapsCooldown.set(seconds: 60)
+        }
+        return nil
+    }
 
     private static func isDatavexEmbed(_ url: URL) -> Bool {
         let host = (url.host ?? "").lowercased()
         let path = url.path.lowercased()
-        return host.contains("datavex") && path.contains("/embed/")
+        guard path.contains("/embed/") else { return false }
+        return host.contains("datavex")
+            || host.contains("nextembed")
+            || host.contains("ortified")
+            || host.contains("kinogram")
     }
 
-    /// Разбирает embed-страницу datavex.ws.
+    /// Разбирает embed-страницу Collaps (nextembed / ortified / datavex / kinogram).
     ///
     /// Без «правильного» Referer сайта-партнёра страница содержит полный плейлист всех
     /// сезонов и серий (объект `seasons`), поэтому брать первый попавшийся .m3u8 нельзя —
@@ -327,6 +411,23 @@ enum StreamLinkResolver {
         episode: Int,
         referer: String?
     ) async -> ResolvedStreamLink? {
+        if case .success(let link, _) = await resolveDatavexWithStatus(
+            embedURL: embedURL,
+            season: season,
+            episode: episode,
+            referer: referer
+        ) {
+            return link
+        }
+        return nil
+    }
+
+    private static func resolveDatavexWithStatus(
+        embedURL: URL,
+        season: Int,
+        episode: Int,
+        referer: String?
+    ) async -> CollapsFetchResult {
         var targetSeason = season
         var targetEpisode = episode
 
@@ -346,18 +447,33 @@ enum StreamLinkResolver {
         request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("ru-RU,ru;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         request.setValue(referer ?? embedURL.absoluteString, forHTTPHeaderField: "Referer")
-        request.timeoutInterval = 12
+        request.timeoutInterval = 8
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode) else {
-            return nil
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            return .transientError
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            return .transientError
+        }
+        if http.statusCode == 404 {
+            return .notFound
+        }
+        if http.statusCode == 422 || http.statusCode == 429 {
+            return .rateLimited
+        }
+        guard (200...299).contains(http.statusCode) else {
+            return .transientError
         }
 
         let raw = String(data: data, encoding: .utf8)
             ?? String(data: data, encoding: .windowsCP1251)
             ?? ""
-        guard !raw.isEmpty else { return nil }
+        guard !raw.isEmpty else { return .transientError }
 
         // Если на странице есть полный плейлист — берём только нужную серию.
         if let seasonsJSON = extractDatavexSeasonsJSON(from: raw) {
@@ -366,19 +482,22 @@ enum StreamLinkResolver {
                 season: targetSeason,
                 episode: targetEpisode
             ) else {
-                return nil
+                return .notFound
             }
-            return await makeVerifiedDatavexLink(streamURL, pageURL: embedURL)
+            if let link = await makeVerifiedDatavexLink(streamURL, pageURL: embedURL) {
+                return .success(link, embedURL)
+            }
+            return .transientError
         }
 
         // Под Referer сайта-партнёра datavex отдаёт страницу с единственным нужным потоком.
         let candidates = extractStreamURLs(from: raw, baseURL: embedURL)
         for candidate in candidates.prefix(4) {
             if let resolved = await makeVerifiedDatavexLink(candidate, pageURL: embedURL) {
-                return resolved
+                return .success(resolved, embedURL)
             }
         }
-        return nil
+        return .notFound
     }
 
     private static func extractDatavexSeasonsJSON(from html: String) -> String? {
@@ -423,9 +542,24 @@ enum StreamLinkResolver {
               let seasons = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
               let seasonObject = seasons.first(where: { integerValue($0["season"]) == season }),
               let episodes = seasonObject["episodes"] as? [[String: Any]],
-              let episodeObject = episodes.first(where: { integerValue($0["episode"]) == episode })
-                ?? episodes.first(where: { String(describing: $0["episode"] ?? "") == String(episode) }),
-              let hls = episodeObject["hls"] as? String else {
+              !episodes.isEmpty else {
+            return nil
+        }
+
+        var episodeObject = episodes.first(where: { integerValue($0["episode"]) == episode })
+            ?? episodes.first(where: { String(describing: $0["episode"] ?? "") == String(episode) })
+
+        // Некоторые сериалы (например, «Кухня») имеют сквозную нумерацию (2 сезон: 21..40),
+        // тогда как запрос может прийти с относительным номером серии 1..20 внутри сезона.
+        if episodeObject == nil && episode >= 1 {
+            let sorted = episodes.sorted { (integerValue($0["episode"]) ?? 0) < (integerValue($1["episode"]) ?? 0) }
+            let firstEp = integerValue(sorted.first?["episode"]) ?? 0
+            if firstEp > 1 && episode <= sorted.count {
+                episodeObject = sorted[episode - 1]
+            }
+        }
+
+        guard let hls = episodeObject?["hls"] as? String else {
             return nil
         }
 

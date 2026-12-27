@@ -689,6 +689,7 @@
   const veoveoInFlight = new Map(); // iframeUrl -> Promise
   const turboCache = new Map(); // iframeUrl -> { ts, data }
   const turboInFlight = new Map(); // iframeUrl -> Promise
+  let kinoboxCooldownUntil = 0;
 
   function kinoboxBases() {
     if (Array.isArray(CFG.KINOBOX_BASES) && CFG.KINOBOX_BASES.length) return CFG.KINOBOX_BASES;
@@ -699,10 +700,13 @@
     if (!kpId) return [];
     const cached = kinoboxCache.get(kpId);
     if (cached && Date.now() - cached.ts < 15 * 60 * 1000) return cached.players;
+    // Если оба домена Kinobox недавно не отвечали — не ждём таймаут на каждом открытии фильма.
+    if (Date.now() < kinoboxCooldownUntil) return [];
     if (kinoboxInFlight.has(kpId)) return kinoboxInFlight.get(kpId);
 
     const promise = (async function () {
       const bases = kinoboxBases();
+      let allNetworkFailed = true;
       for (let i = 0; i < bases.length; i++) {
         const base = bases[i];
         const url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'kinopoisk=' + encodeURIComponent(kpId);
@@ -713,17 +717,22 @@
               'Accept': 'application/json',
               'Referer': 'https://fbphdplay.top/'
             },
-            timeoutMs: 12000
+            timeoutMs: 4500
           });
+          if (res && res.status) allNetworkFailed = false;
           const list = res.ok && res.data && Array.isArray(res.data.data) ? res.data.data : null;
           if (list && list.length) {
             const valid = list.filter(function (p) { return p && p.iframeUrl; });
             if (valid.length) {
+              kinoboxCooldownUntil = 0;
               kinoboxCache.set(kpId, { ts: Date.now(), players: valid });
               return valid;
             }
           }
         } catch (_e) {}
+      }
+      if (allNetworkFailed) {
+        kinoboxCooldownUntil = Date.now() + 180 * 1000;
       }
       return [];
     })();
@@ -1173,11 +1182,12 @@
   }
 
   async function resolveByKinopoisk(kpId, isSeries, season, episode, item) {
-    // 1. Плееры из Kinobox: Veoveo (HLS до 1080p) и Turbo (MP4 с выбором качества).
-    //    Раньше первым шёл datavex/Collaps и возвращал единственный поток (часто 480–720p),
-    //    из-за чего Kinobox вообще не запускался и качество выше 720p было недоступно.
-    const players = await fetchKinoboxPlayers(kpId);
-    if (players.length) {
+    // Запускаем Kinobox (Veoveo/Turbo) и зеркала Collaps (nextembed / ortified / datavex / kinogram) параллельно:
+    // если Kinobox недоступен — Collaps сразу отдаёт рабочий HLS; если Kinobox отвечает в HD — предпочитаем его.
+    const collapsPromise = resolveDatavex(kpId, isSeries, season, episode).catch(function () { return null; });
+    const kinoboxPromise = (async function () {
+      const players = await fetchKinoboxPlayers(kpId);
+      if (!players.length) return null;
       const collapsP = players.find(function (p) { return /collaps/i.test(String(p.type || '')); });
       const veoveoP = players.find(function (p) { return /veoveo/i.test(String(p.type || '')); });
       const turboP = players.find(function (p) { return /turbo/i.test(String(p.type || '')); });
@@ -1192,28 +1202,21 @@
       if (ve && tu) chosen = (tuH > veH + 100) ? tu : ve;
       else chosen = ve || tu;
       if (chosen) {
-        const chosenH = chosen === tu ? tuH : veH;
-        if (chosenH >= 720) return chosen;
-        // Kinobox нашёл только SD — пробуем Collaps/datavex, при неудаче возвращаем найденное.
-        try {
-          const col = await resolveDatavex(kpId, isSeries, season, episode);
-          if (col && col.url) return col;
-        } catch (_e) {}
-        return chosen;
+        return { stream: chosen, height: chosen === tu ? tuH : veH };
       }
       if (collapsP && /\/embed\/movie\//i.test(collapsP.iframeUrl)) {
         try {
           const cm = await resolveCollapsUrl(collapsP.iframeUrl, isSeries, season, episode);
-          if (cm && cm.url) return cm;
+          if (cm && cm.url) return { stream: cm, height: 720 };
         } catch (_e) {}
       }
-    }
+      return null;
+    })();
 
-    // 2. Резерв: прямой Collaps (kinogram / nextembed / ortified / datavex)
-    try {
-      const col = await resolveDatavex(kpId, isSeries, season, episode);
-      if (col && col.url) return col;
-    } catch (_e) {}
+    const [kb, col] = await Promise.all([kinoboxPromise, collapsPromise]);
+    if (kb && kb.stream && kb.height >= 720) return kb.stream;
+    if (col && col.url) return col;
+    if (kb && kb.stream) return kb.stream;
     return null;
   }
 
