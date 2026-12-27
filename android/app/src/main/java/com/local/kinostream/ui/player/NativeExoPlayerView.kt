@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -28,20 +29,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -61,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -71,7 +67,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -644,62 +642,68 @@ fun NativeExoPlayerView(
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.78f),
-                                Color.Transparent,
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.88f)
-                            )
-                        )
-                    )
-            ) {
-                // ВЕРХНЯЯ ПАНЕЛЬ (в стиле ПК-плеера: круглая кнопка назад, название, бейдж источника)
+            Box(modifier = Modifier.fillMaxSize()) {
+                // ВЕРХНЯЯ ПАНЕЛЬ — минимализм 1:1 как на ПК (.player-top)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.74f),
+                                    Color.Black.copy(alpha = 0.34f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
                         .statusBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 36.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     GlassPlayerIconButton(onClick = onDismiss, size = 40.dp) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = Color.White, modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Назад",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = title,
                             color = Color.White,
-                            fontSize = 17.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = subtitle,
-                            color = Color.White.copy(alpha = 0.74f),
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (subtitle.isNotBlank()) {
+                            Text(
+                                text = subtitle,
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
                     }
 
                     if (sourceName.isNotBlank()) {
                         Box(
                             modifier = Modifier
-                                .kpGlass(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x80141418))
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
                                 text = sourceName,
-                                color = Color.White.copy(alpha = 0.88f),
-                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.84f),
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
@@ -714,79 +718,114 @@ fun NativeExoPlayerView(
                             },
                             size = 40.dp
                         ) {
-                            Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-
-                // ЦЕНТРАЛЬНАЯ КНОПКА PLAY / ±10 СЕК (крупная стеклянная кнопка как на ПК)
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(38.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FocusablePlayerIcon(onClick = { seekBy(-10.0) }) {
-                        Icon(Icons.Filled.Replay10, contentDescription = "-10 сек", tint = Color.White, modifier = Modifier.size(34.dp))
-                    }
-
-                    if (isBuffering) {
-                        Box(
-                            modifier = Modifier
-                                .size(78.dp)
-                                .kpGlass(CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = KPTheme.accentOrangeLight, strokeWidth = 3.5.dp, modifier = Modifier.size(34.dp))
-                        }
-                    } else {
-                        GlassPlayerIconButton(
-                            onClick = { togglePlayPause() },
-                            size = 78.dp,
-                            modifier = Modifier.focusRequester(playPauseFocusRequester)
-                        ) {
                             Icon(
-                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "Пауза" else "Воспроизвести",
+                                Icons.Filled.PictureInPictureAlt,
+                                contentDescription = "PiP",
                                 tint = Color.White,
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
+                }
 
-                    FocusablePlayerIcon(onClick = { seekBy(10.0) }) {
-                        Icon(Icons.Filled.Forward10, contentDescription = "+10 сек", tint = Color.White, modifier = Modifier.size(34.dp))
+                // ЦЕНТР — одна чистая стеклянная кнопка Play / спиннер буферизации (как .big-play на ПК;
+                // перемотка ±10 сек работает прямо со стрелок пульта влево/вправо).
+                Box(modifier = Modifier.align(Alignment.Center)) {
+                    if (isBuffering) {
+                        Box(
+                            modifier = Modifier
+                                .size(84.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x6B18181C))
+                                .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                color = KPTheme.accentOrangeLight,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    } else if (!isPlaying) {
+                        GlassPlayerIconButton(
+                            onClick = { togglePlayPause() },
+                            size = 84.dp,
+                            isBigPlay = true,
+                            modifier = Modifier.focusRequester(playPauseFocusRequester)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Воспроизвести",
+                                tint = Color.White,
+                                modifier = Modifier.size(42.dp)
+                            )
+                        }
                     }
                 }
 
-                // НИЖНЯЯ ПАНЕЛЬ (в стиле ПК-плеера: таймкоды по краям шкалы + ряд стеклянных кнопок снизу)
+                // НИЖНЯЯ ПАНЕЛЬ — минимализм 1:1 как на ПК (.player-bottom)
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 22.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.48f),
+                                    Color.Black.copy(alpha = 0.84f)
+                                )
+                            )
+                        )
+                        .padding(start = 26.dp, end = 26.dp, top = 42.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val maxDur = if (duration.isFinite() && duration > 1.0) duration.toFloat() else 1f
                     val safeSlider = if (sliderValue.isFinite()) sliderValue.coerceIn(0f, maxDur) else 0f
+                    val timeStyle = TextStyle(
+                        fontFeatureSettings = "tnum",
+                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    // Полоса перемотки (тонкий трек + буфер + оранжевый прогресс)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
                             text = formatPlayerTime(safeSlider.toDouble()),
-                            color = Color.White.copy(alpha = 0.88f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
+                            style = timeStyle,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(min = 48.dp)
                         )
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            // Полоска буферизации под ползунком
+                            // Базовый трек (как .seek-track на ПК)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.20f))
+                            )
+                            // Полоска буферизации (как .seek-buffered на ПК)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(if (bufferedFraction.isFinite()) bufferedFraction.coerceIn(0f, 1f) else 0f)
-                                    .height(4.dp)
+                                    .height(5.dp)
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color.White.copy(alpha = 0.35f))
+                                    .background(Color.White.copy(alpha = 0.42f))
+                            )
+                            // Оранжевый градиент прогресса (как .seek-played на ПК)
+                            val playedFrac = if (maxDur > 0f) (safeSlider / maxDur).coerceIn(0f, 1f) else 0f
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(playedFrac)
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(KPTheme.orangeGradient)
                             )
                             Slider(
                                 value = safeSlider,
@@ -803,81 +842,75 @@ fun NativeExoPlayerView(
                                 valueRange = 0f..maxDur,
                                 colors = SliderDefaults.colors(
                                     thumbColor = Color.White,
-                                    activeTrackColor = KPTheme.accentOrange,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+                                    activeTrackColor = Color.Transparent,
+                                    inactiveTrackColor = Color.Transparent
                                 )
                             )
                         }
                         Text(
                             text = if (duration > 0) formatPlayerTime(duration) else "--:--",
-                            color = Color.White.copy(alpha = 0.88f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
+                            style = timeStyle,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(min = 48.dp)
                         )
                     }
 
+                    // Нижний ряд кнопок — 1:1 с ПК (.controls-row)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        GlassPlayerIconButton(onClick = { togglePlayPause() }, size = 38.dp) {
+                        GlassPlayerIconButton(
+                            onClick = { togglePlayPause() },
+                            size = 40.dp,
+                            modifier = if (isPlaying) Modifier.focusRequester(playPauseFocusRequester) else Modifier
+                        ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = null,
+                                contentDescription = if (isPlaying) "Пауза" else "Воспроизвести",
                                 tint = Color.White,
                                 modifier = Modifier.size(20.dp)
                             )
-                        }
-
-                        if (availableVoiceovers.size > 1) {
-                            GlassPlayerPillButton(onClick = { showVoiceoverMenu = true }) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                    Text(
-                                        text = currentVoiceoverName,
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
                         }
 
                         Spacer(Modifier.weight(1f))
 
                         if (hasSkipIntro) {
                             GlassPlayerPillButton(onClick = onSkipIntro) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Filled.FastForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                    Text("Интро", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
+                                Text("Пропустить интро", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
                         if (hasNextEpisode) {
                             GlassPlayerPillButton(onClick = onNextEpisode) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                    Text("След. серия", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
+                                Text("Следующая серия", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        if (availableVoiceovers.size > 1) {
+                            GlassPlayerPillButton(onClick = { showVoiceoverMenu = true }) {
+                                Text(
+                                    text = currentVoiceoverName,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 180.dp)
+                                )
                             }
                         }
 
                         if (hasQualityPicker) {
                             GlassPlayerPillButton(onClick = { showQualityMenu = true }) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Filled.HighQuality, contentDescription = null, tint = KPTheme.accentOrangeLight, modifier = Modifier.size(16.dp))
-                                    Text(selectedQualityLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
+                                Text(selectedQualityLabel, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
                         GlassPlayerPillButton(onClick = { showSpeedMenu = true }) {
                             val label = if (playbackRate == 1.0f) "1x" else "${playbackRate.toString().removeSuffix(".0")}x"
-                            Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -986,15 +1019,30 @@ fun NativeExoPlayerView(
 private fun GlassPlayerIconButton(
     onClick: () -> Unit,
     size: androidx.compose.ui.unit.Dp,
+    isBigPlay: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(targetValue = if (focused) 1.07f else 1f, label = "playerIconScale")
+    val bg = when {
+        isBigPlay && focused -> Color(0x9EFF5500)
+        isBigPlay -> Color(0x6B18181C)
+        focused -> Color.White.copy(alpha = 0.16f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
+    val borderColor = when {
+        focused -> KPTheme.accentOrangeLight
+        isBigPlay -> Color.White.copy(alpha = 0.28f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
     Box(
         modifier = modifier
+            .scale(scale)
             .size(size)
-            .kpGlass(CircleShape)
-            .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
+            .clip(CircleShape)
+            .background(bg, CircleShape)
+            .border(if (focused) 2.dp else 1.dp, borderColor, CircleShape)
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -1010,35 +1058,18 @@ private fun GlassPlayerPillButton(
     content: @Composable () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(targetValue = if (focused) 1.05f else 1f, label = "playerPillScale")
     val shape = RoundedCornerShape(50)
     Box(
         modifier = modifier
+            .scale(scale)
             .height(38.dp)
-            .kpGlass(shape)
-            .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier)
+            .clip(shape)
+            .background(if (focused) Color.White.copy(alpha = 0.18f) else Color(0x80141418), shape)
+            .border(if (focused) 2.dp else 1.dp, if (focused) KPTheme.accentOrangeLight else Color.White.copy(alpha = 0.14f), shape)
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        content()
-    }
-}
-
-@Composable
-private fun FocusablePlayerIcon(
-    onClick: () -> Unit,
-    content: @Composable () -> Unit
-) {
-    var focused by remember { mutableStateOf(false) }
-    Box(
-        modifier = Modifier
-            .size(52.dp)
-            .clip(CircleShape)
-            .then(if (focused) Modifier.background(Color.White.copy(alpha = 0.16f), CircleShape) else Modifier)
-            .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick),
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         content()

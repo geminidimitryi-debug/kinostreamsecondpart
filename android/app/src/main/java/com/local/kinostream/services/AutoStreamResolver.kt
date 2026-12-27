@@ -251,13 +251,15 @@ object AutoStreamResolver {
             val (kbList, colResult, rtFullHD) = coroutineScope {
                 val kbDeferred = async {
                     withTimeoutOrNull(12_000L) {
-                        KinoboxResolver.resolveAll(
-                            kpId = kinopoiskId,
-                            isSeries = isSeries,
-                            season = season,
-                            episode = episode,
-                            originalTitle = originalTitle
-                        )
+                        runCatching {
+                            KinoboxResolver.resolveAll(
+                                kpId = kinopoiskId,
+                                isSeries = isSeries,
+                                season = season,
+                                episode = episode,
+                                originalTitle = originalTitle
+                            )
+                        }.getOrElse { emptyList() }
                     }.orEmpty()
                 }
                 val colDeferred = async {

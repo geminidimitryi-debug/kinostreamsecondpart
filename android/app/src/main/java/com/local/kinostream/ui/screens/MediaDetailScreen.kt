@@ -235,7 +235,7 @@ fun MediaDetailScreen(
                                 Text(
                                     text = media.title,
                                     fontSize = 26.sp,
-                                    fontWeight = FontWeight.Black,
+                                    fontWeight = FontWeight.ExtraBold,
                                     color = Color.White,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -299,7 +299,7 @@ fun MediaDetailScreen(
                             Text(
                                 text = media.title,
                                 fontSize = 26.sp,
-                                fontWeight = FontWeight.Black,
+                                fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
                                 textAlign = TextAlign.Center
                             )

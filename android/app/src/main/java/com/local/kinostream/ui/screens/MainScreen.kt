@@ -282,7 +282,7 @@ private fun TvNavigationSidebar(
                 text = "KinoStream",
                 color = Color.White,
                 fontSize = 18.sp,
-                fontWeight = FontWeight.Black
+                fontWeight = FontWeight.ExtraBold
             )
         }
 

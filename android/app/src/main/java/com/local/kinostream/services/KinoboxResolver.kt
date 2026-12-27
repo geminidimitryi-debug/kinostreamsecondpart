@@ -59,9 +59,9 @@ object KinoboxResolver {
 
     private val envBaseRegex = Regex("""window\.ENV_BASE_URL\s*=\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
     private val singleQuotedRegex = Regex("""'([^'\\]*(?:\\.[^'\\]*)*)'""")
-    private val trailingCommaRegex = Regex(""",\s*}""")
+    private val trailingCommaRegex = Regex(""",\s*\}""")
     private val turboNoiseRegex = Regex("""//[^=]{3,16}=""")
-    private val turboQualityRegex = Regex("""\[(\d{3,4})p\]([^,\[]+)""", RegexOption.IGNORE_CASE)
+    private val turboQualityRegex = Regex("""\[(\d{3,4})p\]([^,\[\]]+)""", RegexOption.IGNORE_CASE)
     private val orSplitRegex = Regex("""\s+or\s+""", RegexOption.IGNORE_CASE)
     private val digitsRegex = Regex("""(\d+)""")
     private val resolutionRegex = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)

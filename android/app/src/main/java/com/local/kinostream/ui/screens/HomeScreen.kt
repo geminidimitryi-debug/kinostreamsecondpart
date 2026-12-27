@@ -300,7 +300,7 @@ private fun ContinueHeroBanner(
                     Text(
                         text = entry.title,
                         fontSize = 28.sp,
-                        fontWeight = FontWeight.Black,
+                        fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -434,7 +434,7 @@ private fun ContinueHeroBanner(
             Text(
                 text = entry.title,
                 fontSize = 28.sp,
-                fontWeight = FontWeight.Black,
+                fontWeight = FontWeight.ExtraBold,
                 color = Color.White,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
@@ -600,7 +600,7 @@ private fun CatalogHeroBanner(
                     Text(
                         text = item.title,
                         fontSize = 28.sp,
-                        fontWeight = FontWeight.Black,
+                        fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -676,7 +676,7 @@ private fun CatalogHeroBanner(
             Text(
                 text = item.title,
                 fontSize = 28.sp,
-                fontWeight = FontWeight.Black,
+                fontWeight = FontWeight.ExtraBold,
                 color = Color.White,
                 textAlign = TextAlign.Center,
                 maxLines = 2,

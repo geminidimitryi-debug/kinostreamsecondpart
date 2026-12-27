@@ -13,10 +13,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -98,10 +101,16 @@ val InterFontFamily = FontFamily(
     Font(R.font.inter_medium, FontWeight.Medium),
     Font(R.font.inter_semibold, FontWeight.SemiBold),
     Font(R.font.inter_bold, FontWeight.Bold),
-    Font(R.font.inter_extrabold, FontWeight.ExtraBold)
+    Font(R.font.inter_extrabold, FontWeight.ExtraBold),
+    // Явный маппинг для Black (900), чтобы Android не делал синтетический faux-bold
+    // и не «ломал» начертание кириллицы на кнопках и заголовках.
+    Font(R.font.inter_extrabold, FontWeight.Black)
 )
 
-private fun TextStyle.inter() = copy(fontFamily = InterFontFamily)
+private fun TextStyle.inter() = copy(
+    fontFamily = InterFontFamily,
+    platformStyle = PlatformTextStyle(includeFontPadding = false)
+)
 
 private val KinoTypography: Typography = Typography().let { t ->
     t.copy(
@@ -125,11 +134,16 @@ private val KinoTypography: Typography = Typography().let { t ->
 
 @Composable
 fun KinoStreamTheme(content: @Composable () -> Unit) {
+    val baseTextStyle = TextStyle(
+        fontFamily = InterFontFamily,
+        platformStyle = PlatformTextStyle(includeFontPadding = false)
+    )
     MaterialTheme(
         colorScheme = KinoDarkColorScheme,
-        typography = KinoTypography,
-        content = content
-    )
+        typography = KinoTypography
+    ) {
+        CompositionLocalProvider(LocalTextStyle provides baseTextStyle, content = content)
+    }
 }
 
 @Composable
