@@ -1181,14 +1181,13 @@
     return null;
   }
 
-  const RT_JUNK_WORDS = [
+  const RT_HD_JUNK_WORDS = [
     'обзор', 'трейлер', 'тизер', 'реакция', 'реакт', 'разбор', 'пересказ',
     'интервью', 'подкаст', 'геймплей', 'gameplay', 'стрим', 'stream', 'прохождение',
     'летсплей', 'minecraft', 'майнкрафт', 'roblox', 'роблокс', 'gta', 'нарезка',
     'лучшие моменты', 'shorts', 'шортс', 'клип', 'эдит', 'edit', 'amv', 'пародия',
     'аудиокнига', 'комикс', 'манга', 'объяснение', 'пасхалки', 'киногрехи', 'ляпы'
   ];
-  const RT_STOP_WORDS = new Set(['в', 'во', 'на', 'с', 'со', 'и', 'к', 'по', 'о', 'об', 'из', 'от', 'за', 'у', 'до', 'не', 'но', 'а', 'the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'and', 'or']);
 
   function parseHlsMaxResolution(playlist) {
     let maxW = 0;
@@ -1248,7 +1247,7 @@
       const dur = Number(it.duration) || 0;
       if (dur < minDur || dur > maxDur) continue;
       const xt = norm(it.title);
-      if (RT_JUNK_WORDS.some(function (j) { return xt.indexOf(j) >= 0; })) continue;
+      if (RT_HD_JUNK_WORDS.some(function (j) { return xt.indexOf(j) >= 0; })) continue;
       if (reqWords.length && !reqWords.every(function (w) { return xt.indexOf(w) >= 0; })) continue;
       if (isSeries) {
         if (!matchRuTubeSeriesEp(xt, season, episode)) continue;
