@@ -128,8 +128,6 @@ object AutoStreamResolver {
         return maxW to maxH
     }
 
-    @Volatile
-
     private fun hasUserOverriddenTemplate(title: String, originalTitle: String): Boolean {
         val combined = normalize("$title $originalTitle")
         for (rule in SourcesConfig.titleSiteOverrides) {
