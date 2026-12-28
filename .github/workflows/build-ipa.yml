@@ -8,6 +8,17 @@ on:
       - 'project.yml'
       - '.github/workflows/build-ipa.yml'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Пул macOS-раннеров'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+          - macos-15-intel
+          - macos-26-intel
 
 concurrency:
   group: build-ipa
@@ -18,19 +29,9 @@ permissions:
 
 jobs:
   build:
-    name: Build IPA (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
+    name: Build IPA (${{ inputs.runner || 'macos-15' }})
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # Параллельно пробуем все доступные пулы macOS на GitHub Actions:
-        # как только любой свободный раннер забирает задачу, он собирает IPA.
-        runner:
-          - macos-15
-          - macos-26
-          - macos-15-intel
-          - macos-26-intel
 
     steps:
       - name: Checkout repository
@@ -38,7 +39,7 @@ jobs:
 
       - name: Select Xcode
         run: |
-          echo "Runner: ${{ matrix.runner }}"
+          echo "Runner: ${{ inputs.runner || 'macos-15' }}"
           echo "Available Xcode installations:"
           ls -d /Applications/Xcode*.app || true
           if [ -d "/Applications/Xcode_26.3.app/Contents/Developer" ]; then
@@ -88,5 +89,5 @@ jobs:
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KinoStream-IPA-${{ matrix.runner }}
+          name: KinoStream-IPA-${{ inputs.runner || 'macos-15' }}
           path: KinoStream.ipa
