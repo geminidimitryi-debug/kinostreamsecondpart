@@ -68,6 +68,7 @@ import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
+import com.local.kinostream.ui.theme.kpGlassAccent
 import com.local.kinostream.ui.theme.kpGlassCard
 import com.local.kinostream.ui.theme.tvFocusableItem
 import androidx.compose.ui.focus.FocusRequester
@@ -97,6 +98,12 @@ fun MediaDetailScreen(
     val currentSeason = selectedVoiceover?.seasons?.firstOrNull { it.id == selectedSeasonNumber }
         ?: selectedVoiceover?.seasons?.firstOrNull()
     val relatedTitles = remember(media.normalizedKey) { RelatedTitles.relatedTo(media) }
+    val activeSeasonId = currentSeason?.id ?: 1
+    val episodeChunkSize = 50
+    var epChunkIndex by remember(activeSeasonId, media.normalizedKey) {
+        val lastEp = mediaHistory.firstOrNull { it.season == activeSeasonId }?.episode ?: 1
+        mutableIntStateOf(((lastEp - 1).coerceAtLeast(0)) / episodeChunkSize)
+    }
 
     BackHandler(onBack = onBack)
 
@@ -423,48 +430,96 @@ fun MediaDetailScreen(
                 }
             }
 
-            // 5. Чипы сезонов и список серий
+            // 5. Чипы сезонов и список серий (отдельными рядами для удобного управления пультом TV)
             if (media.isSeries && selectedVoiceover != null) {
+                val allSeasons = selectedVoiceover?.seasons.orEmpty().distinctBy { it.id }
                 item(key = "seasons") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(selectedVoiceover?.seasons.orEmpty().distinctBy { it.id }, key = { it.id }) { season ->
-                            val isSelected = season.id == selectedSeasonNumber
-                            val shape = RoundedCornerShape(50)
-                            var focused by remember { mutableStateOf(false) }
-                            val bgModifier = if (isSelected) {
-                                Modifier.background(Color.White, shape)
-                            } else {
-                                Modifier.kpGlass(shape)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(shape)
-                                    .then(bgModifier)
-                                    .then(if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier)
-                                    .onFocusChanged { focused = it.isFocused }
-                                    .clickable { selectedSeasonNumber = season.id }
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (allSeasons.size > 1) "СЕЗОНЫ (${allSeasons.size})" else "СЕРИИ",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = KPTheme.textSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                        if (allSeasons.size > 1) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = "Сезон ${season.id}",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) Color.Black else Color.White
-                                )
+                                items(allSeasons, key = { "season_${it.id}" }) { season ->
+                                    val isSelected = season.id == selectedSeasonNumber
+                                    val shape = RoundedCornerShape(50)
+                                    var focused by remember { mutableStateOf(false) }
+                                    val bgModifier = when {
+                                        isSelected -> Modifier.kpGlassAccent(shape)
+                                        else -> Modifier.kpGlass(shape)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(shape)
+                                            .then(bgModifier)
+                                            .then(if (focused) Modifier.border(2.5.dp, Color.White, shape) else Modifier)
+                                            .onFocusChanged { focused = it.isFocused }
+                                            .clickable { selectedSeasonNumber = season.id }
+                                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Сезон ${season.id} (${season.episodes.size})",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
                             }
-                        }
-                        items(relatedTitles.distinctBy { it.normalizedKey }, key = { "related_${it.normalizedKey}" }) { related ->
-                            RelatedTitleChip(related) { onOpenRelated(related) }
                         }
                     }
                 }
 
                 val episodes = currentSeason?.episodes.orEmpty().distinctBy { it.id }
-                val activeSeasonId = currentSeason?.id ?: 1
-                items(episodes, key = { "${activeSeasonId}_${it.id}" }) { ep ->
+                val chunkCount = (episodes.size + episodeChunkSize - 1) / episodeChunkSize
+                val visibleEpisodes = if (chunkCount > 1) {
+                    val safeIdx = epChunkIndex.coerceIn(0, chunkCount - 1)
+                    episodes.drop(safeIdx * episodeChunkSize).take(episodeChunkSize)
+                } else {
+                    episodes
+                }
+
+                if (chunkCount > 1) {
+                    item(key = "ep_ranges_$activeSeasonId") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items((0 until chunkCount).toList(), key = { "range_${activeSeasonId}_$it" }) { idx ->
+                                val from = episodes[idx * episodeChunkSize].id
+                                val to = episodes[minOf(episodes.size - 1, (idx + 1) * episodeChunkSize - 1)].id
+                                val selected = idx == epChunkIndex.coerceIn(0, chunkCount - 1)
+                                var focused by remember { mutableStateOf(false) }
+                                val shape = RoundedCornerShape(50)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(shape)
+                                        .then(if (selected) Modifier.kpGlassAccent(shape) else Modifier.kpGlass(shape))
+                                        .then(if (focused) Modifier.border(2.dp, Color.White, shape) else Modifier)
+                                        .onFocusChanged { focused = it.isFocused }
+                                        .clickable { epChunkIndex = idx }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "$from–$to",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                items(visibleEpisodes, key = { "${activeSeasonId}_${it.id}" }) { ep ->
                     val key = "${media.normalizedKey}_s${activeSeasonId}_e${ep.id}"
                     val saved = mediaHistory.firstOrNull { it.contentKey == key }
 
@@ -548,7 +603,9 @@ fun MediaDetailScreen(
                         }
                     }
                 }
-            } else if (relatedTitles.isNotEmpty()) {
+            }
+
+            if (relatedTitles.isNotEmpty()) {
                 item(key = "related") {
                     Column(
                         modifier = Modifier

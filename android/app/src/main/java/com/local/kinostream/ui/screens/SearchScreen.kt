@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -60,11 +61,14 @@ import androidx.compose.ui.unit.sp
 import com.local.kinostream.data.MediaSearchResult
 import com.local.kinostream.data.SearchHistoryStore
 import com.local.kinostream.services.SearchAggregator
+import com.local.kinostream.ui.components.TvOnScreenKeyboard
+import com.local.kinostream.ui.components.rememberIsTvDevice
 import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
+import com.local.kinostream.ui.theme.kpGlassAccent
 import com.local.kinostream.ui.theme.kpGlassCard
 import com.local.kinostream.ui.theme.tvFocusableItem
 import kotlinx.coroutines.Job
@@ -78,6 +82,7 @@ fun SearchScreen(
     bottomPadding: Dp = 96.dp
 ) {
     val isTv = rememberIsWideScreen()
+    val isTvDevice = rememberIsTvDevice()
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -85,6 +90,7 @@ fun SearchScreen(
     var selectedFilter by remember { mutableStateOf("Все") }
     var searchHistory by remember { mutableStateOf(SearchHistoryStore.load()) }
     var debounceJob by remember { mutableStateOf<Job?>(null) }
+    var showTvKeyboard by remember { mutableStateOf(isTvDevice) }
 
     val filterTabs = remember { listOf("Все", "Фильмы", "Сериалы", "Аниме") }
     val quickSuggestions = remember {
@@ -145,62 +151,152 @@ fun SearchScreen(
             modifier = Modifier.padding(horizontal = hPad, vertical = 12.dp)
         )
 
-        // Строка поиска (матовое стекло как на ПК)
+        // Строка поиска + кнопки «RU/EN» (встроенная клавиатура) и «Поиск» для пульта TV
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = hPad)
-                .padding(bottom = 12.dp)
-                .kpGlassCard(RoundedCornerShape(14.dp))
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(Icons.Filled.Search, contentDescription = null, tint = KPTheme.textSecondary)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .kpGlassCard(RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Filled.Search, contentDescription = null, tint = KPTheme.textSecondary)
 
-            Box(modifier = Modifier.weight(1f)) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Фильм, сериал или аниме (напр. джо джо)",
-                        color = KPTheme.textSecondary,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Фильм, сериал или аниме",
+                            color = KPTheme.textSecondary,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                        cursorBrush = SolidColor(KPTheme.accentOrange),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                keyboardController?.hide()
+                                showTvKeyboard = false
+                                runImmediateSearch(trimmedQuery, saveToHistory = true)
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { state ->
+                                if (state.isFocused && isTvDevice) {
+                                    keyboardController?.hide()
+                                    showTvKeyboard = true
+                                }
+                            }
                     )
                 }
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-                    cursorBrush = SolidColor(KPTheme.accentOrange),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            keyboardController?.hide()
-                            runImmediateSearch(trimmedQuery, saveToHistory = true)
-                        }
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
+
+                if (query.isNotEmpty()) {
+                    var clearFocused by remember { mutableStateOf(false) }
+                    Icon(
+                        imageVector = Icons.Filled.Cancel,
+                        contentDescription = "Очистить",
+                        tint = if (clearFocused) Color.White else KPTheme.textSecondary,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .then(if (clearFocused) Modifier.border(1.5.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
+                            .onFocusChanged { clearFocused = it.isFocused }
+                            .clickable {
+                                debounceJob?.cancel()
+                                query = ""
+                                SearchAggregator.results = emptyList()
+                                SearchAggregator.isSearching = false
+                            }
+                    )
+                }
             }
 
-            if (query.isNotEmpty()) {
-                Icon(
-                    imageVector = Icons.Filled.Cancel,
-                    contentDescription = "Очистить",
-                    tint = KPTheme.textSecondary,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            debounceJob?.cancel()
-                            query = ""
-                            SearchAggregator.results = emptyList()
-                            SearchAggregator.isSearching = false
-                        }
-                )
+            // Кнопка открытия встроенной русской/английской клавиатуры для Android TV
+            var kbFocused by remember { mutableStateOf(false) }
+            val kbShape = RoundedCornerShape(14.dp)
+            Row(
+                modifier = Modifier
+                    .height(46.dp)
+                    .clip(kbShape)
+                    .then(if (showTvKeyboard) Modifier.kpGlassAccent(kbShape) else Modifier.kpGlass(kbShape))
+                    .then(if (kbFocused) Modifier.border(2.dp, Color.White, kbShape) else Modifier)
+                    .onFocusChanged { kbFocused = it.isFocused }
+                    .clickable {
+                        keyboardController?.hide()
+                        showTvKeyboard = !showTvKeyboard
+                    }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(Icons.Filled.Keyboard, contentDescription = "Клавиатура РУС/ENG", tint = Color.White, modifier = Modifier.size(18.dp))
+                if (isTv) {
+                    Text("РУС/EN", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
+
+            // Явная кнопка «Поиск» — удобно нажимается пультом (ОК)
+            var searchBtnFocused by remember { mutableStateOf(false) }
+            val searchShape = RoundedCornerShape(14.dp)
+            Box(
+                modifier = Modifier
+                    .height(46.dp)
+                    .clip(searchShape)
+                    .background(KPTheme.orangeGradient, searchShape)
+                    .border(
+                        width = if (searchBtnFocused) 2.5.dp else 1.dp,
+                        color = if (searchBtnFocused) Color.White else Color.White.copy(alpha = 0.24f),
+                        shape = searchShape
+                    )
+                    .onFocusChanged { searchBtnFocused = it.isFocused }
+                    .clickable {
+                        keyboardController?.hide()
+                        showTvKeyboard = false
+                        runImmediateSearch(trimmedQuery, saveToHistory = true)
+                    }
+                    .padding(horizontal = 18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Поиск", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Встроенная экранная клавиатура РУС / ENG / 123 (для пультов Android TV)
+        if (showTvKeyboard) {
+            TvOnScreenKeyboard(
+                onChar = { ch -> query += ch },
+                onBackspace = { if (query.isNotEmpty()) query = query.dropLast(1) },
+                onClear = {
+                    debounceJob?.cancel()
+                    query = ""
+                    SearchAggregator.results = emptyList()
+                    SearchAggregator.isSearching = false
+                },
+                onSearch = {
+                    keyboardController?.hide()
+                    showTvKeyboard = false
+                    runImmediateSearch(trimmedQuery, saveToHistory = true)
+                },
+                onHide = { showTvKeyboard = false },
+                modifier = Modifier
+                    .padding(horizontal = hPad)
+                    .padding(bottom = 12.dp)
+            )
         }
 
         if (trimmedQuery.isEmpty()) {

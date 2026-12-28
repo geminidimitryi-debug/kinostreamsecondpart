@@ -219,7 +219,13 @@ def parse_anime(obj_src):
         if len(args) < 9:
             continue
         a = [parse_value(x) for x in args[:10]]
-        item_id, shiki_id, title, orig, year, rating, genre, desc, ep_count = a[:9]
+        item_id, shiki_id, title, orig, year, rating, genre, desc, ep_raw = a[:9]
+        if isinstance(ep_raw, list):
+            season_counts = [max(1, int(x)) for x in ep_raw]
+            ep_count = sum(season_counts)
+        else:
+            ep_count = max(1, int(ep_raw))
+            season_counts = [ep_count]
         poster_override = a[9] if len(a) >= 10 and isinstance(a[9], str) and a[9].startswith("http") else None
         key = "builtin_" + str(item_id)
         poster = poster_override or ("https://shikimori.io/system/animes/original/%s.jpg" % shiki_id)
@@ -237,6 +243,7 @@ def parse_anime(obj_src):
             "description": desc,
             "isSeries": True,
             "isAnime": True,
+            "seasonCounts": season_counts,
             "episodeCount": int(ep_count),
             "posterURL": poster,
             "backdropURL": poster,
@@ -278,7 +285,7 @@ def build_shelves(movies, series, anime):
         shelf("bs_comedy", "Комедии", [s for s in series if "комедия" in s["genre"]], 50),
     ]
     anime_shelves = [
-        shelf("ba_best", "Лучшие аниме", anime, 28),
+        shelf("ba_best", "Лучшие аниме", anime, 50),
         shelf("ba_action", "Экшен и фэнтези", [a for a in anime if "экшен" in a["genre"] or "фэнтези" in a["genre"]]),
         shelf("ba_sports", "Спортивные аниме", [a for a in anime if "спорт" in a["genre"]]),
     ]

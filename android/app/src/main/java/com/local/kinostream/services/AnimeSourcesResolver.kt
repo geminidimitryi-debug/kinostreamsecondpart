@@ -356,10 +356,23 @@ object AnimeSourcesResolver {
             }
             if (candidates.isNotEmpty()) {
                 val sorted = candidates.sortedBy { it.second }
-                val picked = if (season > 1 && sorted.size >= season) {
-                    sorted.firstOrNull { normalize(it.third).contains("$season") } ?: sorted[season - 1]
+                val mainSeasons = sorted.filterNot { (_, _, name) ->
+                    val n = normalize(name)
+                    n.contains("часть 2") || n.contains("part 2") || n.contains("ova") ||
+                        n.contains("пилот") || n.contains("спец") || n.contains("перезапись")
+                }.ifEmpty { sorted }
+                val picked = if (season > 1) {
+                    val explicit = mainSeasons.firstOrNull {
+                        Regex("""(?<!\d)$season(?!\d)""").containsMatchIn(normalize(it.third))
+                    }
+                    explicit
+                        ?: if (season >= 4) mainSeasons.firstOrNull { normalize(it.third).contains("финал") } else null
+                        ?: mainSeasons.getOrNull(season - 1)
+                        ?: sorted.getOrNull(season - 1)
+                        ?: sorted.last()
                 } else {
-                    sorted.firstOrNull { !normalize(it.third).contains("перезапись") && !normalize(it.third).contains("2") } ?: sorted.first()
+                    mainSeasons.firstOrNull { !Regex("""(?<!\d)[2-9](?!\d)""").containsMatchIn(normalize(it.third)) }
+                        ?: mainSeasons.first()
                 }
                 targetAnimeId = picked.first
                 targetTitle = picked.third

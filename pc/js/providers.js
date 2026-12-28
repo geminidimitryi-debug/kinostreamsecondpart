@@ -1393,7 +1393,11 @@
         kind: 'anilibria',
         releaseId: null,
         hasRealTitles: false,
-        seasons: [{ season: 1, episodes: rangeEpisodes(1, animeEpisodeCount(item)) }]
+        seasons: Array.isArray(item.seasonCounts) && item.seasonCounts.length > 1
+          ? item.seasonCounts.map(function (count, idx) {
+              return { season: idx + 1, episodes: rangeEpisodes(idx + 1, Math.max(1, Number(count) || 12)) };
+            })
+          : [{ season: 1, episodes: rangeEpisodes(1, animeEpisodeCount(item)) }]
       };
     }
     // Сериал (Kinopoisk: Collaps → Kinobox Veoveo/Turbo)
@@ -1437,7 +1441,11 @@
     if (item.isAnime) {
       return {
         kind: 'anilibria', releaseId: null, hasRealTitles: false, _fallback: true,
-        seasons: [{ season: 1, episodes: rangeEpisodes(1, animeEpisodeCount(item)) }]
+        seasons: Array.isArray(item.seasonCounts) && item.seasonCounts.length > 1
+          ? item.seasonCounts.map(function (count, idx) {
+              return { season: idx + 1, episodes: rangeEpisodes(idx + 1, Math.max(1, Number(count) || 12)) };
+            })
+          : [{ season: 1, episodes: rangeEpisodes(1, animeEpisodeCount(item)) }]
       };
     }
     return {
