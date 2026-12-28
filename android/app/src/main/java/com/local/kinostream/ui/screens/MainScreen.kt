@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +51,7 @@ import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.player.UniversalPlayerScreen
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
+import com.local.kinostream.ui.theme.kpGlassAccent
 
 private enum class MainTab(val title: String, val icon: ImageVector) {
     HOME("Главное", Icons.Filled.Home),
