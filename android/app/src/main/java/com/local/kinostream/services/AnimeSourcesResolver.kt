@@ -365,8 +365,13 @@ object AnimeSourcesResolver {
                     val explicit = mainSeasons.firstOrNull {
                         Regex("""(?<!\d)$season(?!\d)""").containsMatchIn(normalize(it.third))
                     }
+                    val finalMatch = if (season >= 4) {
+                        mainSeasons.firstOrNull { normalize(it.third).contains("финал") }
+                    } else {
+                        null
+                    }
                     explicit
-                        ?: if (season >= 4) mainSeasons.firstOrNull { normalize(it.third).contains("финал") } else null
+                        ?: finalMatch
                         ?: mainSeasons.getOrNull(season - 1)
                         ?: sorted.getOrNull(season - 1)
                         ?: sorted.last()
