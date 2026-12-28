@@ -1,0 +1,52 @@
+workflows:
+  kinostream-unsigned-ipa:
+    name: KinoStream Unsigned IPA (Mac mini M2)
+    instance_type: mac_mini_m2
+    max_build_timeout: 30
+    environment:
+      xcode: latest
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+    scripts:
+      - name: Check Xcode
+        script: |
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -version
+          uname -m
+      - name: Install XcodeGen
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+      - name: Generate Xcode project
+        script: |
+          xcodegen generate --spec project.yml
+          ls -la
+      - name: Build Unsigned App
+        script: |
+          PROJ=$(ls -d *.xcodeproj | head -n 1)
+          echo "Found project: $PROJ"
+          xcodebuild \
+            -project "$PROJ" \
+            -scheme KinoStream \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package IPA
+        script: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/KinoStream.app Payload/
+          zip -r KinoStream.ipa Payload
+          ls -lh KinoStream.ipa
+    artifacts:
+      - KinoStream.ipa
