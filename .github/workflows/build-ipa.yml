@@ -3,22 +3,42 @@ name: Build Unsigned IPA
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'KinoStream/**'
+      - 'project.yml'
+      - '.github/workflows/build-ipa.yml'
   workflow_dispatch:
 
 concurrency:
   group: build-ipa
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
-    runs-on: macos-26
+    name: Build IPA (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Параллельно пробуем все доступные пулы macOS на GitHub Actions:
+        # как только любой свободный раннер забирает задачу, он собирает IPA.
+        runner:
+          - macos-15
+          - macos-26
+          - macos-15-intel
+          - macos-26-intel
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode (macOS Apple Silicon runner)
+      - name: Select Xcode
         run: |
+          echo "Runner: ${{ matrix.runner }}"
           echo "Available Xcode installations:"
           ls -d /Applications/Xcode*.app || true
           if [ -d "/Applications/Xcode_26.3.app/Contents/Developer" ]; then
@@ -32,7 +52,11 @@ jobs:
           uname -m
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
       - name: Generate Xcode project
         run: |
@@ -59,9 +83,10 @@ jobs:
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/KinoStream.app Payload/
           zip -r KinoStream.ipa Payload
+          ls -lh KinoStream.ipa
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KinoStream-IPA
+          name: KinoStream-IPA-${{ matrix.runner }}
           path: KinoStream.ipa
