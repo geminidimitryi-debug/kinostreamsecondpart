@@ -230,7 +230,7 @@ private fun PhoneGlassBottomBar(
                     .weight(1f)
                     .clip(RoundedCornerShape(20.dp))
                     .then(
-                        if (selected) Modifier.background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp)) else Modifier
+                        if (selected) Modifier.kpGlassAccent(RoundedCornerShape(20.dp)) else Modifier
                     )
                     .clickable { onSelectTab(tab) }
                     .padding(vertical = 6.dp),
@@ -259,73 +259,93 @@ private fun TvNavigationSidebar(
     selectedTab: MainTab,
     onSelectTab: (MainTab) -> Unit
 ) {
-    Column(
+    Row(
         modifier = Modifier
-            .width(190.dp)
+            .width(196.dp)
             .fillMaxHeight()
-            .background(Color(0xFF101012))
-            .padding(horizontal = 14.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xD8131318),
+                            Color(0xCC0E0E13)
+                        )
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = Icons.Filled.PlayCircleFilled,
-                contentDescription = null,
-                tint = KPTheme.accentOrange,
-                modifier = Modifier.size(28.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "KinoStream",
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        MainTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
-            var focused by remember { mutableStateOf(false) }
-            val shape = RoundedCornerShape(14.dp)
-
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .then(
-                        when {
-                            selected -> Modifier.background(KPTheme.accentOrange.copy(alpha = 0.22f), shape)
-                            focused -> Modifier.kpGlass(shape)
-                            else -> Modifier
-                        }
-                    )
-                    .then(
-                        if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier
-                    )
-                    .onFocusChanged { focused = it.isFocused }
-                    .clickable { onSelectTab(tab) }
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
                 Icon(
-                    imageVector = tab.icon,
-                    contentDescription = tab.title,
-                    tint = if (selected || focused) KPTheme.accentOrangeLight else KPTheme.textSecondary,
-                    modifier = Modifier.size(22.dp)
+                    imageVector = Icons.Filled.PlayCircleFilled,
+                    contentDescription = null,
+                    tint = KPTheme.accentOrange,
+                    modifier = Modifier.size(28.dp)
                 )
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = tab.title,
-                    fontSize = 14.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected || focused) Color.White else KPTheme.textSecondary
+                    text = "KinoStream",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
+
+            Spacer(Modifier.height(10.dp))
+
+            MainTab.entries.forEach { tab ->
+                val selected = tab == selectedTab
+                var focused by remember { mutableStateOf(false) }
+                val shape = RoundedCornerShape(14.dp)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .then(
+                            when {
+                                selected -> Modifier.kpGlassAccent(shape)
+                                focused -> Modifier.kpGlass(shape)
+                                else -> Modifier
+                            }
+                        )
+                        .then(
+                            if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier
+                        )
+                        .onFocusChanged { focused = it.isFocused }
+                        .clickable { onSelectTab(tab) }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.title,
+                        tint = if (selected || focused) KPTheme.accentOrangeLight else KPTheme.textSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = tab.title,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected || focused) Color.White else KPTheme.textSecondary
+                    )
+                }
+            }
         }
+        // Тонкая стеклянная грань справа (как на ПК)
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(Color.White.copy(alpha = 0.09f))
+        )
     }
 }

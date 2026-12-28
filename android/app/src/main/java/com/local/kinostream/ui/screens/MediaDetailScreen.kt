@@ -68,6 +68,7 @@ import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
+import com.local.kinostream.ui.theme.kpGlassCard
 import com.local.kinostream.ui.theme.tvFocusableItem
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -347,7 +348,13 @@ fun MediaDetailScreen(
                         .height(52.dp)
                         .clip(shape)
                         .background(KPTheme.orangeGradient, shape)
-                        .then(if (focused) Modifier.border(2.5.dp, Color.White, shape) else Modifier)
+                        .border(
+                            BorderStroke(
+                                width = if (focused) 2.5.dp else 1.dp,
+                                color = if (focused) Color.White else Color.White.copy(alpha = 0.24f)
+                            ),
+                            shape
+                        )
                         .onFocusChanged { focused = it.isFocused }
                         .focusRequester(playButtonFocusRequester)
                         .clickable(enabled = selectedVoiceover != null) { startPrimaryPlayback() },
@@ -391,7 +398,7 @@ fun MediaDetailScreen(
                                     .tvFocusableItem(RoundedCornerShape(12.dp), scaleOnFocus = 1.01f) {
                                         showVoiceoverMenu = true
                                     }
-                                    .background(KPTheme.surface, RoundedCornerShape(12.dp))
+                                    .kpGlassCard(RoundedCornerShape(12.dp))
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -468,7 +475,7 @@ fun MediaDetailScreen(
                             .tvFocusableItem(RoundedCornerShape(12.dp), scaleOnFocus = 1.01f) {
                                 launchEpisode(activeSeasonId, ep, saved?.lastPositionSeconds ?: 0.0)
                             }
-                            .background(KPTheme.surface, RoundedCornerShape(12.dp))
+                            .kpGlassCard(RoundedCornerShape(12.dp))
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)

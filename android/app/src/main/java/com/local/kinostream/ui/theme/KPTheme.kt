@@ -68,16 +68,27 @@ object KPTheme {
         )
     )
 
-    val glassFill = Color(0x8A1C1C22)
-    val glassFillStrong = Color(0xBA141418)
-    val glassBorder = Color.White.copy(alpha = 0.20f)
-    val glassHighlight = Color.White.copy(alpha = 0.30f)
+    val glassFill = Color(0x9E16161C)
+    val glassFillStrong = Color(0xCF121218)
+    val glassCardFill = Color(0xB818181F)
+    val glassBorder = Color.White.copy(alpha = 0.16f)
+    val glassCardBorder = Color.White.copy(alpha = 0.09f)
+    val glassHighlight = Color.White.copy(alpha = 0.28f)
     val glassGradient = Brush.verticalGradient(
         colors = listOf(
-            Color.White.copy(alpha = 0.14f),
-            Color.White.copy(alpha = 0.04f)
+            Color.White.copy(alpha = 0.16f),
+            Color.White.copy(alpha = 0.05f),
+            Color.White.copy(alpha = 0.02f)
         )
     )
+    val glassCardGradient = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.07f),
+            Color.White.copy(alpha = 0.02f)
+        )
+    )
+    val glassAccentFill = Color(0x38FF5500)
+    val glassAccentBorder = Color(0x78FF7A00)
 }
 
 private val KinoDarkColorScheme = darkColorScheme(
@@ -248,9 +259,8 @@ fun KPPosterImage(
 fun Color.opacity(alpha: Float): Color = this.copy(alpha = alpha)
 
 /**
- * Стеклянная поверхность в стиле Liquid Glass только для интерактивных
- * пилюль/кнопок/плеера/нижней панели. Карточки, списки и поля ввода остаются
- * обычными тёмными (KPTheme.surface).
+ * Стеклянная поверхность в стиле PC / Liquid Glass для пилюль, кнопок,
+ * плеера, бокового меню TV и нижней панели.
  */
 fun Modifier.kpGlass(shape: Shape): Modifier =
     this
@@ -261,11 +271,40 @@ fun Modifier.kpGlass(shape: Shape): Modifier =
             BorderStroke(
                 width = 1.dp,
                 brush = Brush.verticalGradient(
-                    colors = listOf(KPTheme.glassHighlight, KPTheme.glassBorder, Color.White.copy(alpha = 0.08f))
+                    colors = listOf(KPTheme.glassHighlight, KPTheme.glassBorder, Color.White.copy(alpha = 0.06f))
                 )
             ),
             shape
         )
+
+/**
+ * Полупрозрачная матовая карточка (как на ПК): глубина и тонкая светлая грань
+ * без лишней нагрузки на GPU Android TV.
+ */
+fun Modifier.kpGlassCard(shape: Shape): Modifier =
+    this
+        .clip(shape)
+        .background(KPTheme.glassCardFill, shape)
+        .background(KPTheme.glassCardGradient, shape)
+        .border(
+            BorderStroke(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.14f), KPTheme.glassCardBorder, Color.White.copy(alpha = 0.04f))
+                )
+            ),
+            shape
+        )
+
+/**
+ * Акцентное оранжевое стекло (для активных вкладок, чипов и навигации).
+ */
+fun Modifier.kpGlassAccent(shape: Shape): Modifier =
+    this
+        .clip(shape)
+        .background(KPTheme.glassAccentFill, shape)
+        .background(KPTheme.glassGradient, shape)
+        .border(BorderStroke(1.dp, KPTheme.glassAccentBorder), shape)
 
 /**
  * Универсальный фокус-эффект для Android TV (D-Pad) и клавиатуры:

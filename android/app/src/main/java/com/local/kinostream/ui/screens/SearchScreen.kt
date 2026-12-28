@@ -65,6 +65,7 @@ import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
+import com.local.kinostream.ui.theme.kpGlassCard
 import com.local.kinostream.ui.theme.tvFocusableItem
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -144,13 +145,13 @@ fun SearchScreen(
             modifier = Modifier.padding(horizontal = hPad, vertical = 12.dp)
         )
 
-        // Строка поиска (тёмная, без стекла)
+        // Строка поиска (матовое стекло как на ПК)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = hPad)
                 .padding(bottom = 12.dp)
-                .background(KPTheme.surface, RoundedCornerShape(12.dp))
+                .kpGlassCard(RoundedCornerShape(14.dp))
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -240,7 +241,7 @@ fun SearchScreen(
                                     query = term
                                     runImmediateSearch(term, saveToHistory = true)
                                 }
-                                .background(KPTheme.surface, RoundedCornerShape(10.dp))
+                                .kpGlassCard(RoundedCornerShape(12.dp))
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {

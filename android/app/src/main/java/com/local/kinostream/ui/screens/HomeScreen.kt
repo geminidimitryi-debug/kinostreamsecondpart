@@ -70,6 +70,7 @@ import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPRatingBadge
 import com.local.kinostream.ui.theme.KPTheme
 import com.local.kinostream.ui.theme.kpGlass
+import com.local.kinostream.ui.theme.kpGlassAccent
 import com.local.kinostream.ui.theme.tvFocusableItem
 import kotlinx.coroutines.launch
 
@@ -705,7 +706,13 @@ private fun HeroGradientButton(
             .height(48.dp)
             .clip(shape)
             .background(KPTheme.orangeGradient, shape)
-            .then(if (focused) Modifier.border(2.5.dp, Color.White, shape) else Modifier)
+            .border(
+                BorderStroke(
+                    width = if (focused) 2.5.dp else 1.dp,
+                    color = if (focused) Color.White else Color.White.copy(alpha = 0.24f)
+                ),
+                shape
+            )
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick),
         horizontalArrangement = Arrangement.Center,
@@ -847,7 +854,7 @@ private fun CategoryTabPill(
     val shape = RoundedCornerShape(50)
     var focused by remember { mutableStateOf(false) }
     val base = if (isSelected) {
-        Modifier.background(KPTheme.accentOrange, shape)
+        Modifier.kpGlassAccent(shape)
     } else {
         Modifier.kpGlass(shape)
     }

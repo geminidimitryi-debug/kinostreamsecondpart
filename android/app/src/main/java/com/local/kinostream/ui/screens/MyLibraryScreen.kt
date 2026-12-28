@@ -45,6 +45,7 @@ import com.local.kinostream.data.PlaybackRequest
 import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.theme.KPPosterImage
 import com.local.kinostream.ui.theme.KPTheme
+import com.local.kinostream.ui.theme.kpGlassCard
 import com.local.kinostream.ui.theme.tvFocusableItem
 
 @Composable
@@ -115,7 +116,7 @@ fun MyLibraryScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(KPTheme.surface, RoundedCornerShape(12.dp))
+                            .kpGlassCard(RoundedCornerShape(14.dp))
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)

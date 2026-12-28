@@ -50,6 +50,7 @@ import com.local.kinostream.services.SearchAggregator
 import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.player.darkTextFieldColors
 import com.local.kinostream.ui.theme.KPTheme
+import com.local.kinostream.ui.theme.kpGlassCard
 import com.local.kinostream.ui.theme.tvFocusableItem
 import kotlinx.coroutines.launch
 
@@ -509,7 +510,7 @@ private fun SettingsSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(KPTheme.surface, RoundedCornerShape(12.dp))
+                .kpGlassCard(RoundedCornerShape(14.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

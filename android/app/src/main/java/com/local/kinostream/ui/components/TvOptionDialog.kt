@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.local.kinostream.ui.theme.KPTheme
+import com.local.kinostream.ui.theme.kpGlass
+import com.local.kinostream.ui.theme.kpGlassAccent
 import kotlinx.coroutines.delay
 
 data class TvPickerOption(
@@ -93,9 +95,7 @@ fun TvOptionDialog(
                     .padding(horizontal = 28.dp)
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(KPTheme.surface)
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                    .kpGlass(RoundedCornerShape(22.dp))
                     // Клик по самой карточке не должен закрывать диалог
                     .clickable(enabled = false) {}
                     .padding(vertical = 14.dp)
@@ -124,16 +124,13 @@ fun TvOptionDialog(
                                 .fillMaxWidth()
                                 .focusRequester(requesters[index])
                                 .clip(shape)
-                                .background(
-                                    when {
-                                        focused -> Color.White.copy(alpha = 0.14f)
-                                        option.selected -> Color.White.copy(alpha = 0.08f)
-                                        else -> Color.Transparent
-                                    },
-                                    shape
-                                )
                                 .then(
-                                    if (focused) Modifier.border(2.dp, KPTheme.accentOrangeLight, shape) else Modifier
+                                    when {
+                                        focused -> Modifier.background(Color.White.copy(alpha = 0.14f), shape)
+                                            .border(2.dp, KPTheme.accentOrangeLight, shape)
+                                        option.selected -> Modifier.kpGlassAccent(shape)
+                                        else -> Modifier
+                                    }
                                 )
                                 .onFocusChanged { focused = it.isFocused }
                                 .clickable {
