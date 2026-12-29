@@ -66,6 +66,9 @@ enum SourcesConfig {
     /// «Декстер» (2006, Kinopoisk ID 277537): nextembed-плеер со всеми 9 сезонами.
     static let defaultDexterSiteTemplate = "https://api.nextembed.ws/embed/kp/277537?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
+    /// «Гарри Поттер» (HBO, 2026, Kinopoisk ID 4324441 / IMDB tt13918446).
+    static let defaultHarryPotterHboSiteTemplate = "https://api.nextembed.ws/embed/kp/4324441?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
     /// «Слово пацана. Кровь на асфальте» (Kinopoisk ID 5304403): nextembed-плеер, 1 сезон / 9 серий.
     static let defaultSlovoPatsanaSiteTemplate = "https://api.nextembed.ws/embed/kp/5304403?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
@@ -101,6 +104,19 @@ enum SourcesConfig {
             excludedKeywords: dexterExcludedKeywords,
             siteName: "Сайт Декстер",
             urlTemplate: defaultDexterSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords: ["гарри поттер", "harry potter"],
+            excludedKeywords: [
+                "2001", "2002", "2004", "2005", "2007", "2009", "2010", "2011",
+                "тайная комната", "узник азкабана", "кубок огня", "орден феникса",
+                "принц-полукровка", "дары смерти", "20 лет спустя", "возвращение в хогвартс",
+                "chamber of secrets", "prisoner of azkaban", "goblet of fire",
+                "order of the phoenix", "half-blood prince", "deathly hallows",
+                "турнир факультетов", "wizards of baking"
+            ],
+            siteName: "Гарри Поттер HBO (онлайн)",
+            urlTemplate: defaultHarryPotterHboSiteTemplate
         ),
         TitleSiteOverride(
             keywords: [

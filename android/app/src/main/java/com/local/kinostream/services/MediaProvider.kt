@@ -504,6 +504,24 @@ object SearchAggregator {
             }
         }
 
+        // Для онгоингов с живым плейлистом на Collaps (например, «Гарри Поттер» HBO 2026)
+        // сначала подтягиваем актуальные сезоны и серии прямо с сайта, чтобы новые серии
+        // появлялись в приложении автоматически без обновления APK.
+        val liveKpId = com.local.kinostream.data.extractKinopoiskId(item.normalizedKey, item.posterURL)
+        if (item.normalizedKey == "builtin_s279" || liveKpId == 4324441) {
+            val live = runCatching { StreamLinkResolver.fetchCollapsSeasons(liveKpId ?: 4324441) }.getOrDefault(emptyList())
+            if (live.isNotEmpty()) {
+                return@withContext live.map { s ->
+                    RawSeasonData(
+                        s.season,
+                        s.episodes.map { ep ->
+                            RawEpisodeInfo(ep.number, ep.title, ep.durationMinutes, fallbackPreview)
+                        }
+                    )
+                }
+            }
+        }
+
         BuiltInSeriesCatalog.seasonsFor(item.normalizedKey)?.let { seasonEpCounts ->
             return@withContext seasonEpCounts.mapIndexed { idx, epCount ->
                 val eps = (1..epCount).map { epNum ->
@@ -1407,8 +1425,12 @@ private object BuiltInMoviesCatalog {
 
 private object BuiltInSeriesCatalog {
     private val seasonCountsMap = mutableMapOf<String, List<Int>>()
+    private val posterOverrides = mapOf(
+        "builtin_s279" to "https://static.tvmaze.com/uploads/images/medium_portrait/648/1621498.jpg"
+    )
 
     private val foreignSeries: List<MediaSearchResult> = listOf(
+        make("s279", 4324441, "Гарри Поттер", "Harry Potter", "2026", 8.7, "фэнтези, приключения, семейный, драма", "Новая масштабная экранизация книг Дж. К. Роулинг от HBO. Первый сезон подробно переносит на экран события «Философского камня»: одиннадцатилетний Гарри Поттер узнаёт, что он волшебник, и отправляется учиться в Хогвартс. В ролях: Доминик Маклафлин, Арабелла Стэнтон, Аластер Стаут и Джон Литгоу. Новые серии выходят еженедельно и подгружаются автоматически.", listOf(2)),
         make("s1", 404900, "Во все тяжкие", "Breaking Bad", "2008", 8.9, "криминал, драма, триллер", "Школьный учитель химии Уолтер Уайт узнаёт о смертельном диагнозе и решает обеспечить семью, начав варить метамфетамин.", listOf(7, 13, 13, 13, 17)),
         make("s2", 571335, "Бесстыжие", "Shameless", "2011", 8.7, "драма, комедия", "Многодетный отец-одиночка Фрэнк Галлагер целыми днями пропадает в барах, а шестеро его детей учатся выживать самостоятельно в чикагском гетто.", listOf(12, 12, 12, 12, 12, 12, 12, 12, 14, 12, 13)),
         make("s3", 277537, "Декстер", "Dexter", "2006", 8.3, "триллер, криминал, драма, детектив", "Декстер Морган — судмедэксперт полиции Майами и одновременно серийный убийца, охотящийся только на преступников, избежавших правосудия.", listOf(12, 12, 12, 12, 12, 12, 12, 12, 10)),
@@ -1705,7 +1727,7 @@ private object BuiltInSeriesCatalog {
     ): MediaSearchResult {
         val key = "builtin_$id"
         seasonCountsMap[key] = seasonEpCounts
-        val posterURL = "https://kinopoiskapiunofficial.tech/images/posters/kp/$kpId.jpg"
+        val posterURL = posterOverrides[key] ?: "https://kinopoiskapiunofficial.tech/images/posters/kp/$kpId.jpg"
         return MediaSearchResult(
             id = key,
             normalizedKey = key,
@@ -2572,7 +2594,7 @@ object RelatedTitles {
     private val manualGroups: List<List<String>> = listOf(
         listOf("builtin_s3", "builtin_s216", "builtin_s217", "builtin_s236"),
         listOf("builtin_a19", "builtin_a43"),
-        listOf("builtin_m43", "builtin_m44", "builtin_m45", "builtin_m46", "builtin_m47", "builtin_m48", "builtin_m49", "builtin_m50"),
+        listOf("builtin_m43", "builtin_m44", "builtin_m45", "builtin_m46", "builtin_m47", "builtin_m48", "builtin_m49", "builtin_m50", "builtin_s279"),
         listOf("builtin_m51", "builtin_m52", "builtin_m53", "builtin_m54", "builtin_m55", "builtin_m56", "builtin_m57", "builtin_m58", "builtin_m59", "builtin_m60", "builtin_m61"),
         listOf("builtin_m65", "builtin_m66", "builtin_m67", "builtin_m68", "builtin_m69", "builtin_m70"),
         listOf("builtin_m26", "builtin_m208", "builtin_m209", "builtin_m210"),

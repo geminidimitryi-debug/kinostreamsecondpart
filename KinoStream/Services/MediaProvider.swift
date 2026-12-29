@@ -1537,7 +1537,12 @@ private enum BuiltInSeriesCatalog {
         RawEntry(id: id, kpId: kpId, title: title, orig: orig, year: year, rating: rating, genre: genre, desc: desc, counts: counts)
     }
 
+    private static let posterOverrides: [String: String] = [
+        "builtin_s279": "https://static.tvmaze.com/uploads/images/medium_portrait/648/1621498.jpg"
+    ]
+
     private static let foreignRaw: [RawEntry] = [
+        make("s279", 4324441, "Гарри Поттер", "Harry Potter", "2026", 8.7, "фэнтези, приключения, семейный, драма", "Новая масштабная экранизация книг Дж. К. Роулинг от HBO. Первый сезон подробно переносит на экран события «Философского камня»: одиннадцатилетний Гарри Поттер узнаёт, что он волшебник, и отправляется учиться в Хогвартс. В ролях: Доминик Маклафлин, Арабелла Стэнтон, Аластер Стаут и Джон Литгоу. Новые серии выходят еженедельно и подгружаются автоматически.", [2]),
         make("s1", 404900, "Во все тяжкие", "Breaking Bad", "2008", 8.9, "криминал, драма, триллер", "Школьный учитель химии Уолтер Уайт узнаёт о смертельном диагнозе и решает обеспечить семью, начав варить метамфетамин.", [7, 13, 13, 13, 17]),
         make("s2", 571335, "Бесстыжие", "Shameless", "2011", 8.7, "драма, комедия", "Многодетный отец-одиночка Фрэнк Галлагер целыми днями пропадает в барах, а шестеро его детей учатся выживать самостоятельно в чикагском гетто.", [12, 12, 12, 12, 12, 12, 12, 12, 14, 12, 13]),
         make("s3", 277537, "Декстер", "Dexter", "2006", 8.3, "триллер, криминал, драма, детектив", "Декстер Морган — судмедэксперт полиции Майами и одновременно серийный убийца, охотящийся только на преступников, избежавших правосудия.", [12, 12, 12, 12, 12, 12, 12, 12, 10]),
@@ -1812,7 +1817,7 @@ private enum BuiltInSeriesCatalog {
 
     private static func toMedia(_ e: RawEntry) -> MediaSearchResult {
         let key = "builtin_\(e.id)"
-        let posterURL = URL(string: "https://kinopoiskapiunofficial.tech/images/posters/kp/\(e.kpId).jpg")
+        let posterURL = URL(string: posterOverrides[key] ?? "https://kinopoiskapiunofficial.tech/images/posters/kp/\(e.kpId).jpg")
         return MediaSearchResult(
             id: key,
             normalizedKey: key,
@@ -1974,7 +1979,7 @@ enum RelatedTitles {
     private static let manualGroups: [[String]] = [
         ["builtin_s3", "builtin_s216", "builtin_s217", "builtin_s236"],
         ["builtin_a19", "builtin_a43"],
-        ["builtin_m43", "builtin_m44", "builtin_m45", "builtin_m46", "builtin_m47", "builtin_m48", "builtin_m49", "builtin_m50"],
+        ["builtin_m43", "builtin_m44", "builtin_m45", "builtin_m46", "builtin_m47", "builtin_m48", "builtin_m49", "builtin_m50", "builtin_s279"],
         ["builtin_m51", "builtin_m52", "builtin_m53", "builtin_m54", "builtin_m55", "builtin_m56", "builtin_m57", "builtin_m58", "builtin_m59", "builtin_m60", "builtin_m61"],
         ["builtin_m65", "builtin_m66", "builtin_m67", "builtin_m68", "builtin_m69", "builtin_m70"],
         ["builtin_m26", "builtin_m208", "builtin_m209", "builtin_m210"],

@@ -3,6 +3,7 @@ package com.local.kinostream.services
 import android.net.Uri
 import com.local.kinostream.data.HttpClientProvider
 import com.local.kinostream.data.PlayerSettings
+import com.local.kinostream.data.optCleanString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -323,6 +324,105 @@ object StreamLinkResolver {
     @Volatile
     var lastDebug: String = ""
         private set
+
+    data class CollapsEpisodeMeta(val number: Int, val title: String, val durationMinutes: Int)
+    data class CollapsSeasonMeta(val season: Int, val episodes: List<CollapsEpisodeMeta>)
+
+    /**
+     * Загружает актуальный список сезонов и серий прямо с зеркал Collaps
+     * (api.nextembed.ws / api.ortified.ws / api.datavex.ws), чтобы новые серии
+     * выходящих сериалов (например, «Гарри Поттер» HBO 2026) подгружались автоматически.
+     */
+    suspend fun fetchCollapsSeasons(kpId: Int): List<CollapsSeasonMeta> = withContext(Dispatchers.IO) {
+        val client = HttpClientProvider.client.newBuilder()
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
+        for (base in COLLAPS_BASES) {
+            val embedURL = "${base}$kpId?theme=2&season=1&episode=1&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+            val html = runCatching {
+                val req = Request.Builder()
+                    .url(embedURL)
+                    .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+                    .header("Referer", "https://kinopoisk.ru/")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    resp.body?.string()
+                }
+            }.getOrNull() ?: continue
+
+            val parsed = parseCollapsSeasonsJson(html)
+            if (parsed.isNotEmpty()) return@withContext parsed
+        }
+        emptyList()
+    }
+
+    private fun parseCollapsSeasonsJson(html: String): List<CollapsSeasonMeta> {
+        val marker = html.indexOf("seasons:")
+        if (marker < 0) return emptyList()
+        val arrStart = html.indexOf('[', marker)
+        if (arrStart < 0) return emptyList()
+
+        var depth = 0
+        var inStr = false
+        var escaped = false
+        var end = -1
+        for (i in arrStart until html.length) {
+            val ch = html[i]
+            if (inStr) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inStr = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inStr = true
+                    '[' -> depth++
+                    ']' -> {
+                        depth--
+                        if (depth == 0) {
+                            end = i
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if (end < 0) return emptyList()
+
+        val jsonArr = runCatching { JSONArray(html.substring(arrStart, end + 1)) }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<CollapsSeasonMeta>()
+        for (i in 0 until jsonArr.length()) {
+            val sObj = jsonArr.optJSONObject(i) ?: continue
+            val seasonNum = sObj.optInt("season", 0)
+            if (seasonNum <= 0) continue
+            val epsArr = sObj.optJSONArray("episodes") ?: continue
+            val eps = mutableListOf<CollapsEpisodeMeta>()
+            for (j in 0 until epsArr.length()) {
+                val eObj = epsArr.optJSONObject(j) ?: continue
+                val epNum = eObj.optCleanString("episode").toIntOrNull() ?: eObj.optInt("episode", 0)
+                if (epNum <= 0) continue
+                val durSec = eObj.optInt("duration", 0)
+                val durMin = if (durSec >= 60) (durSec / 60) else 50
+                val rawTitle = eObj.optCleanString("title")
+                val epTitle = if (rawTitle.isNotEmpty() && !rawTitle.contains("0 серия")) {
+                    rawTitle
+                } else {
+                    "Серия $epNum"
+                }
+                eps.add(CollapsEpisodeMeta(epNum, epTitle, durMin))
+            }
+            if (eps.isNotEmpty()) {
+                out.add(CollapsSeasonMeta(seasonNum, eps.sortedBy { it.number }.distinctBy { it.number }))
+            }
+        }
+        return out.sortedBy { it.season }
+    }
 
     suspend fun resolveCollaps(
         kpId: Int,

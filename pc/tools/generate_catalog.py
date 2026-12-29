@@ -180,6 +180,9 @@ def parse_movies(obj_src):
 
 def parse_series(obj_src):
     items = []
+    poster_overrides = {
+        "builtin_s279": "https://static.tvmaze.com/uploads/images/medium_portrait/648/1621498.jpg",
+    }
     for group, val_name in [("foreign", "foreignSeries"), ("russian", "russianSeries")]:
         block = extract_val_block(obj_src, val_name)
         for args in parse_make_calls(block):
@@ -188,7 +191,7 @@ def parse_series(obj_src):
             a = [parse_value(x) for x in args[:9]]
             item_id, kp_id, title, orig, year, rating, genre, desc, season_counts = a
             key = "builtin_" + str(item_id)
-            poster = "https://kinopoiskapiunofficial.tech/images/posters/kp/%s.jpg" % kp_id
+            poster = poster_overrides.get(key) or ("https://kinopoiskapiunofficial.tech/images/posters/kp/%s.jpg" % kp_id)
             counts = [int(x) for x in season_counts] if isinstance(season_counts, list) else []
             items.append({
                 "id": key,

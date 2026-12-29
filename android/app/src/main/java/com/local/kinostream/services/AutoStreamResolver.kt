@@ -134,9 +134,10 @@ object AutoStreamResolver {
         return maxW to maxH
     }
 
-    private fun hasUserOverriddenTemplate(title: String, originalTitle: String): Boolean {
+    private fun hasUserOverriddenTemplate(title: String, originalTitle: String, isSeries: Boolean): Boolean {
         val combined = normalize("$title $originalTitle")
         for (rule in SourcesConfig.titleSiteOverrides) {
+            if (rule.requireSeries && !isSeries) continue
             if (!rule.keywords.any { combined.contains(normalize(it)) }) continue
             if (rule.excludedKeywords.any { combined.contains(normalize(it)) }) continue
             val eff = effectiveTemplate(rule)
@@ -161,9 +162,9 @@ object AutoStreamResolver {
         kinopoiskId: Int? = null
     ): List<ResolvedVideo> = withContext(Dispatchers.IO) {
         // 0. Пользовательский шаблон из Настроек (если явно изменён)
-        val hasCustomUserTemplate = hasUserOverriddenTemplate(title, originalTitle)
+        val hasCustomUserTemplate = hasUserOverriddenTemplate(title, originalTitle, isSeries)
         if (hasCustomUserTemplate) {
-            resolveTitleSiteOverride(title, originalTitle, season, episode)?.let { override ->
+            resolveTitleSiteOverride(title, originalTitle, isSeries, season, episode)?.let { override ->
                 if (!blockedIds.contains(override.id)) {
                     if (override.directStreamURL != null) return@withContext listOf(override)
                     val resolved = withTimeoutOrNull(12_000L) {
@@ -533,12 +534,14 @@ object AutoStreamResolver {
     private fun resolveTitleSiteOverride(
         title: String,
         originalTitle: String,
+        isSeries: Boolean,
         season: Int,
         episode: Int
     ): ResolvedVideo? {
         val combinedTitle = normalize("$title $originalTitle")
 
         for (rule in SourcesConfig.titleSiteOverrides) {
+            if (rule.requireSeries && !isSeries) continue
             if (!rule.keywords.any { combinedTitle.contains(normalize(it)) }) continue
             if (rule.excludedKeywords.any { combinedTitle.contains(normalize(it)) }) continue
 

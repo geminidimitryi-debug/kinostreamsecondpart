@@ -19,7 +19,12 @@ fun JSONObject.optSafeDouble(key: String, fallback: Double): Double {
 
 private val kpPosterIdRegex = Regex("""/kp/(\d+)\.(?:jpg|jpeg|png|webp)""", RegexOption.IGNORE_CASE)
 
+private val knownKpIdsByKey: Map<String, Int> = mapOf(
+    "builtin_s279" to 4324441
+)
+
 fun extractKinopoiskId(normalizedKey: String, posterURL: String?): Int? {
+    knownKpIdsByKey[normalizedKey]?.let { return it }
     if (normalizedKey.startsWith("kp_")) {
         normalizedKey.removePrefix("kp_").toIntOrNull()?.let { return it }
     }

@@ -22,7 +22,8 @@ data class TitleSiteOverride(
     val keywords: List<String>,
     val excludedKeywords: List<String> = emptyList(),
     val siteName: String,
-    val urlTemplate: String
+    val urlTemplate: String,
+    val requireSeries: Boolean = false
 )
 
 object SourcesConfig {
@@ -37,6 +38,9 @@ object SourcesConfig {
 
     const val defaultDexterSiteTemplate =
         "https://api.nextembed.ws/embed/kp/277537?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+
+    const val defaultHarryPotterHboSiteTemplate =
+        "https://api.nextembed.ws/embed/kp/4324441?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
 
     const val defaultSlovoPatsanaSiteTemplate =
         "https://api.nextembed.ws/embed/kp/5304403?theme=2&season={season}&episode={episode}&sharing=false&fullscreenTitleOnly=true&noPreview=true"
@@ -74,6 +78,20 @@ object SourcesConfig {
             excludedKeywords = dexterExcludedKeywords,
             siteName = "Сайт Декстер",
             urlTemplate = defaultDexterSiteTemplate
+        ),
+        TitleSiteOverride(
+            keywords = listOf("гарри поттер", "harry potter"),
+            excludedKeywords = listOf(
+                "2001", "2002", "2004", "2005", "2007", "2009", "2010", "2011",
+                "тайная комната", "узник азкабана", "кубок огня", "орден феникса",
+                "принц-полукровка", "дары смерти", "20 лет спустя", "возвращение в хогвартс",
+                "chamber of secrets", "prisoner of azkaban", "goblet of fire",
+                "order of the phoenix", "half-blood prince", "deathly hallows",
+                "турнир факультетов", "wizards of baking"
+            ),
+            siteName = "Гарри Поттер HBO (онлайн)",
+            urlTemplate = defaultHarryPotterHboSiteTemplate,
+            requireSeries = true
         ),
         TitleSiteOverride(
             keywords = listOf(
