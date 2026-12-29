@@ -352,7 +352,7 @@ object AutoStreamResolver {
 
         // 1.7. Встроенный оверрайд — только если Kinobox/Collaps ничего не нашли
         if (!hasCustomUserTemplate) {
-            resolveTitleSiteOverride(title, originalTitle, season, episode)?.let { override ->
+            resolveTitleSiteOverride(title, originalTitle, isSeries, season, episode)?.let { override ->
                 if (!blockedIds.contains(override.id)) {
                     if (override.directStreamURL != null) return@withContext listOf(override)
                     val resolved = withTimeoutOrNull(10_000L) {
