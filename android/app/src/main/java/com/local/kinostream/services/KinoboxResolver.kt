@@ -38,8 +38,8 @@ object KinoboxResolver {
 
     private val client: OkHttpClient by lazy {
         HttpClientProvider.client.newBuilder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -121,6 +121,8 @@ object KinoboxResolver {
         }
         if (allNetworkFailed) {
             playersCooldownUntilMs = now() + 180_000L
+        } else {
+            playersCooldownUntilMs = now() + 60_000L
         }
         return emptyList()
     }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
@@ -251,7 +252,7 @@ object AutoStreamResolver {
 
             val (kbList, colResult, rtFullHD) = coroutineScope {
                 val kbDeferred = async {
-                    withTimeoutOrNull(12_000L) {
+                    withTimeoutOrNull(4_500L) {
                         runCatching {
                             KinoboxResolver.resolveAll(
                                 kpId = kinopoiskId,
@@ -267,7 +268,7 @@ object AutoStreamResolver {
                     if (blockedIds.contains(dxId)) {
                         null
                     } else {
-                        withTimeoutOrNull(25_000L) {
+                        withTimeoutOrNull(7_000L) {
                             StreamLinkResolver.resolveCollaps(
                                 kpId = kinopoiskId,
                                 isSeries = isSeries,
@@ -278,7 +279,7 @@ object AutoStreamResolver {
                     }
                 }
                 val rtDeferred = async {
-                    withTimeoutOrNull(10_000L) {
+                    withTimeoutOrNull(5_500L) {
                         resolveRuTubeFullHD(
                             title = title,
                             originalTitle = originalTitle,
@@ -292,7 +293,33 @@ object AutoStreamResolver {
                         )
                     }
                 }
-                Triple(kbDeferred.await(), colDeferred.await(), rtDeferred.await())
+
+                // Как только готов первый быстрый источник (обычно RuTube 1080p за ~1 с),
+                // даём остальным максимум 1,2 с дойти и сразу запускаем видео — без 25-секундного ожидания.
+                var kbRes: List<KinoboxResolved>? = null
+                var colRes: StreamLinkResolver.CollapsResolved? = null
+                var rtRes: ResolvedVideo? = null
+                var anyWinner = false
+                val startWait = kotlinx.coroutines.channels.Channel<Int>(capacity = 4)
+                val w1 = launch { kbRes = kbDeferred.await(); startWait.trySend(1) }
+                val w2 = launch { colRes = colDeferred.await(); startWait.trySend(2) }
+                val w3 = launch { rtRes = rtDeferred.await(); startWait.trySend(3) }
+
+                var received = 0
+                while (received < 3) {
+                    val got = if (anyWinner) {
+                        withTimeoutOrNull(1_200L) { startWait.receive() } ?: break
+                    } else {
+                        startWait.receive()
+                    }
+                    received++
+                    if ((got == 1 && !kbRes.isNullOrEmpty()) || (got == 2 && colRes != null) || (got == 3 && rtRes != null)) {
+                        anyWinner = true
+                    }
+                }
+                w1.cancel(); w2.cancel(); w3.cancel()
+                kbDeferred.cancel(); colDeferred.cancel(); rtDeferred.cancel()
+                Triple(kbRes.orEmpty(), colRes, rtRes)
             }
 
             lastDebug = "kp=$kinopoiskId src=${preferredSource.rawValue} kb=${kbList.size} col=${StreamLinkResolver.lastDebug} rt=${lastRuTubeDebug}"
@@ -355,7 +382,7 @@ object AutoStreamResolver {
             resolveTitleSiteOverride(title, originalTitle, isSeries, season, episode)?.let { override ->
                 if (!blockedIds.contains(override.id)) {
                     if (override.directStreamURL != null) return@withContext listOf(override)
-                    val resolved = withTimeoutOrNull(10_000L) {
+                    val resolved = withTimeoutOrNull(6_000L) {
                         StreamLinkResolver.resolve(override.embedURL, season = season, episode = episode)
                     }
                     if (resolved != null) {
@@ -1000,19 +1027,25 @@ object AutoStreamResolver {
 
         lastRuTubeDebug = "c${candidates.size}/s${strict.size}"
 
-        for (cand in strict) {
-            val rtId = cand.id.removePrefix("rt_")
-            val verified = verifyAndEnrichRuTubeCandidate(rtId)
-            if (verified is RuTubeVerifyResult.PlayableHLS && verified.isFullHD) {
-                return cand.copy(
-                    sourceName = "RuTube (HLS 1080p)",
-                    directStreamURL = verified.url,
-                    streamHeaders = StreamLinkResolver.defaultHeaders(verified.url),
-                    score = 458
-                )
-            }
+        val verifiedList = coroutineScope {
+            strict.map { cand ->
+                async {
+                    val rtId = cand.id.removePrefix("rt_")
+                    val verified = verifyAndEnrichRuTubeCandidate(rtId)
+                    if (verified is RuTubeVerifyResult.PlayableHLS && verified.isFullHD) {
+                        cand.copy(
+                            sourceName = "RuTube (HLS 1080p)",
+                            directStreamURL = verified.url,
+                            streamHeaders = StreamLinkResolver.defaultHeaders(verified.url),
+                            score = 458
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull()
         }
-        return null
+        return verifiedList.firstOrNull()
     }
 
     private fun verifyAndEnrichRuTubeCandidate(videoId: String): RuTubeVerifyResult {
@@ -1024,7 +1057,8 @@ object AutoStreamResolver {
             .build()
 
         val client = HttpClientProvider.client.newBuilder()
-            .readTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
             .build()
 
         val root = runCatching {

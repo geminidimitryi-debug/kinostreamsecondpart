@@ -5,6 +5,10 @@ import com.local.kinostream.data.HttpClientProvider
 import com.local.kinostream.data.PlayerSettings
 import com.local.kinostream.data.optCleanString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.Request
@@ -328,35 +332,59 @@ object StreamLinkResolver {
     data class CollapsEpisodeMeta(val number: Int, val title: String, val durationMinutes: Int)
     data class CollapsSeasonMeta(val season: Int, val episodes: List<CollapsEpisodeMeta>)
 
+    private val collapsSeasonsCache = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, List<CollapsSeasonMeta>>>()
+
     /**
      * Загружает актуальный список сезонов и серий прямо с зеркал Collaps
-     * (api.nextembed.ws / api.ortified.ws / api.datavex.ws), чтобы новые серии
-     * выходящих сериалов (например, «Гарри Поттер» HBO 2026) подгружались автоматически.
+     * (api.nextembed.ws / api.ortified.ws / api.datavex.ws) ПАРАЛЛЕЛЬНО (первый ответ побеждает),
+     * с кэшем на 5 минут, чтобы карточка открывалась мгновенно.
      */
     suspend fun fetchCollapsSeasons(kpId: Int): List<CollapsSeasonMeta> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        collapsSeasonsCache[kpId]?.let { (ts, cached) ->
+            if (now - ts < 5 * 60 * 1000L) return@withContext cached
+        }
+
         val client = HttpClientProvider.client.newBuilder()
-            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
             .build()
 
-        for (base in COLLAPS_BASES) {
-            val embedURL = "${base}$kpId?theme=2&season=1&episode=1&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-            val html = runCatching {
-                val req = Request.Builder()
-                    .url(embedURL)
-                    .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
-                    .header("Referer", "https://kinopoisk.ru/")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    resp.body?.string()
+        val result = coroutineScope {
+            val ch = Channel<List<CollapsSeasonMeta>>(capacity = Channel.UNLIMITED)
+            val jobs = COLLAPS_BASES.map { base ->
+                launch {
+                    val embedURL = "${base}$kpId?theme=2&season=1&episode=1&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                    val html = runCatching {
+                        val req = Request.Builder()
+                            .url(embedURL)
+                            .header("User-Agent", HttpClientProvider.MOBILE_USER_AGENT)
+                            .header("Referer", "https://kinopoisk.ru/")
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            resp.body?.string()
+                        }
+                    }.getOrNull()
+                    val parsed = if (html != null) parseCollapsSeasonsJson(html) else emptyList()
+                    ch.trySend(parsed)
                 }
-            }.getOrNull() ?: continue
-
-            val parsed = parseCollapsSeasonsJson(html)
-            if (parsed.isNotEmpty()) return@withContext parsed
+            }
+            var best: List<CollapsSeasonMeta> = emptyList()
+            repeat(jobs.size) {
+                val res = ch.receive()
+                if (res.isNotEmpty()) {
+                    best = res
+                    jobs.forEach { it.cancel() }
+                    return@coroutineScope best
+                }
+            }
+            best
         }
-        emptyList()
+        if (result.isNotEmpty()) {
+            collapsSeasonsCache[kpId] = now to result
+        }
+        result
     }
 
     private fun parseCollapsSeasonsJson(html: String): List<CollapsSeasonMeta> {
@@ -435,58 +463,71 @@ object StreamLinkResolver {
             return@withContext null
         }
 
-        var allRateLimited = true
-        var sawRateLimit = false
-        val trace = mutableListOf<String>()
-        var unverifiedFallback: CollapsResolved? = null
-
-        for (base in COLLAPS_BASES) {
-            val host = runCatching { Uri.parse(base).host.orEmpty() }.getOrDefault(base)
-            val embedURL = if (isSeries) {
-                "${base}$kpId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-            } else {
-                "${base}$kpId?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
-            }
-            when (val res = resolveDatavexWithStatus(embedURL, season, episode, referer = null)) {
-                is CollapsFetchResult.Success -> {
-                    collapsCooldownUntilMs = 0L
-                    trace.add("$host:ok")
-                    lastDebug = trace.joinToString(",")
-                    return@withContext CollapsResolved(res.link, res.embedUrl)
-                }
-                is CollapsFetchResult.UnverifiedStream -> {
-                    trace.add("$host:unver")
-                    if (unverifiedFallback == null) {
-                        unverifiedFallback = CollapsResolved(res.link, res.embedUrl)
+        // Опрашиваем все зеркала Collaps ПАРАЛЛЕЛЬНО — первый рабочий поток побеждает за ~1 секунду
+        // вместо последовательного ожидания таймаутов на каждом зеркале.
+        coroutineScope {
+            val ch = Channel<Pair<String, CollapsFetchResult>>(capacity = Channel.UNLIMITED)
+            val jobs = COLLAPS_BASES.map { base ->
+                launch {
+                    val host = runCatching { Uri.parse(base).host.orEmpty() }.getOrDefault(base)
+                    val embedURL = if (isSeries) {
+                        "${base}$kpId?theme=2&season=$season&episode=$episode&sharing=false&fullscreenTitleOnly=true&noPreview=true"
+                    } else {
+                        "${base}$kpId?theme=2&sharing=false&fullscreenTitleOnly=true&noPreview=true"
                     }
-                    allRateLimited = false
-                }
-                CollapsFetchResult.NotFound -> {
-                    trace.add("$host:404")
-                    lastDebug = trace.joinToString(",")
-                    return@withContext null
-                }
-                CollapsFetchResult.RateLimited -> {
-                    trace.add("$host:422/429")
-                    sawRateLimit = true
-                }
-                is CollapsFetchResult.TransientError -> {
-                    trace.add("$host:${res.reason}")
-                    allRateLimited = false
+                    val res = resolveDatavexWithStatus(embedURL, season, episode, referer = null)
+                    ch.trySend(host to res)
                 }
             }
-        }
 
-        if (unverifiedFallback != null) {
-            collapsCooldownUntilMs = 0L
+            val trace = mutableListOf<String>()
+            var allRateLimited = true
+            var sawRateLimit = false
+            var unverifiedFallback: CollapsResolved? = null
+
+            repeat(jobs.size) {
+                val (host, res) = ch.receive()
+                when (res) {
+                    is CollapsFetchResult.Success -> {
+                        collapsCooldownUntilMs = 0L
+                        trace.add("$host:ok")
+                        lastDebug = trace.joinToString(",")
+                        jobs.forEach { it.cancel() }
+                        return@coroutineScope CollapsResolved(res.link, res.embedUrl)
+                    }
+                    is CollapsFetchResult.UnverifiedStream -> {
+                        trace.add("$host:unver")
+                        if (unverifiedFallback == null) {
+                            unverifiedFallback = CollapsResolved(res.link, res.embedUrl)
+                        }
+                        allRateLimited = false
+                    }
+                    CollapsFetchResult.NotFound -> {
+                        trace.add("$host:404")
+                        allRateLimited = false
+                    }
+                    CollapsFetchResult.RateLimited -> {
+                        trace.add("$host:422/429")
+                        sawRateLimit = true
+                    }
+                    is CollapsFetchResult.TransientError -> {
+                        trace.add("$host:${res.reason}")
+                        allRateLimited = false
+                    }
+                }
+            }
+
+            if (unverifiedFallback != null) {
+                collapsCooldownUntilMs = 0L
+                lastDebug = trace.joinToString(",")
+                return@coroutineScope unverifiedFallback
+            }
+            if (sawRateLimit && allRateLimited) {
+                collapsCooldownUntilMs = System.currentTimeMillis() + 60_000L
+            }
             lastDebug = trace.joinToString(",")
-            return@withContext unverifiedFallback
+            null
         }
-        if (sawRateLimit && allRateLimited) {
-            collapsCooldownUntilMs = System.currentTimeMillis() + 60_000L
-        }
-        lastDebug = trace.joinToString(",")
-        null
     }
 
     private fun isDatavexEmbed(urlStr: String): Boolean {
@@ -536,8 +577,8 @@ object StreamLinkResolver {
         var netErr = ""
         val result = runCatching {
             HttpClientProvider.client.newBuilder()
-                .connectTimeout(7, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
                 .build()
                 .newCall(req).execute().use { resp ->
                     val code = resp.code
@@ -658,10 +699,6 @@ object StreamLinkResolver {
         val primaryHeaders = headersForStream(streamURL, pageURL)
         if (verifyStream(streamURL, primaryHeaders)) {
             return ResolvedStreamLink(streamURL, primaryHeaders)
-        }
-        val fallbackHeaders = defaultHeaders(streamURL)
-        if (fallbackHeaders != primaryHeaders && verifyStream(streamURL, fallbackHeaders)) {
-            return ResolvedStreamLink(streamURL, fallbackHeaders)
         }
         return null
     }
@@ -816,7 +853,8 @@ object StreamLinkResolver {
             builder.header("Range", "bytes=0-4095")
         }
         val client = HttpClientProvider.client.newBuilder()
-            .readTimeout(7, TimeUnit.SECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(3000, TimeUnit.MILLISECONDS)
             .build()
 
         return runCatching {

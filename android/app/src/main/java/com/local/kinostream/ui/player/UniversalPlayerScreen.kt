@@ -448,7 +448,7 @@ fun UniversalPlayerScreen(
             interceptedStreamHeaders = null
         }
 
-        val resolved = withTimeoutOrNull(15_000L) {
+        val resolved = withTimeoutOrNull(8_000L) {
             runCatching { StreamLinkResolver.resolve(target, currentSeason, currentEpisode) }.getOrNull()
         }
         if (resolved != null && !failedPreResolvedURLs.contains(resolved.url)) {

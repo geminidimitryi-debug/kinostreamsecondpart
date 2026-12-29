@@ -87,6 +87,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -211,9 +212,16 @@ fun NativeExoPlayerView(
         sanitizedHeaders.entries.sortedBy { it.key }.joinToString("|") { "${it.key}=${it.value}" }
     }
 
-    val okHttpFactory = remember(headersKey) {
+    val playerClient = remember(context) {
+        HttpClientProvider.client.newBuilder()
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
+    val okHttpFactory = remember(headersKey, playerClient) {
         val ua = sanitizedHeaders["User-Agent"] ?: HttpClientProvider.MOBILE_USER_AGENT
-        val factory = OkHttpDataSource.Factory(HttpClientProvider.client)
+        val factory = OkHttpDataSource.Factory(playerClient)
             .setUserAgent(ua)
         if (sanitizedHeaders.isNotEmpty()) {
             factory.setDefaultRequestProperties(sanitizedHeaders)
@@ -236,7 +244,16 @@ fun NativeExoPlayerView(
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs (вместо стандартных 50 с)
+                35_000, // maxBufferMs
+                1_000,  // bufferForPlaybackMs — быстрый старт за ~1 с
+                2_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(okHttpFactory))
             .setAudioAttributes(audioAttrs, true)
