@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -35,12 +38,60 @@ jobs:
 
       - name: Build Release APK
         working-directory: android
-        run: gradle assembleRelease --no-daemon
+        run: |
+          echo "Building versionCode=${GITHUB_RUN_NUMBER} versionName=1.0.${GITHUB_RUN_NUMBER}"
+          gradle assembleRelease --no-daemon \
+            -PappVersionCode="${GITHUB_RUN_NUMBER}" \
+            -PappVersionName="1.0.${GITHUB_RUN_NUMBER}"
 
-      - name: Copy APK
+      - name: Copy APK & generate update manifest
+        env:
+          GH_REPO: ${{ github.repository }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk KinoStream.apk
           ls -lh KinoStream.apk
+          python3 - <<'PY'
+          import json, os, datetime
+          repo = os.environ["GH_REPO"]
+          num = int(os.environ["GITHUB_RUN_NUMBER"])
+          sha = os.environ["GITHUB_SHA"][:7]
+          msg = (os.environ.get("COMMIT_MSG") or "").splitlines()
+          notes = msg[0][:180] if msg else f"Обновление KinoStream 1.0.{num}"
+          manifest = {
+              "platform": "android",
+              "versionCode": num,
+              "build": num,
+              "versionName": f"1.0.{num}",
+              "sha": sha,
+              "notes": notes,
+              "downloadUrl": f"https://github.com/{repo}/releases/download/android-latest/KinoStream.apk",
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat()
+          }
+          with open("android-update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Publish Android Release (android-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="android-latest"
+          TITLE="KinoStream Android/TV 1.0.${GITHUB_RUN_NUMBER}"
+          NOTES="Автоматическая сборка Android & TV APK (${GITHUB_SHA:0:7})."
+          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" KinoStream.apk android-update.json --clobber -R "$GH_REPO"
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" -R "$GH_REPO"
+          else
+            gh release create "$TAG" KinoStream.apk android-update.json \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --latest=false \
+              -R "$GH_REPO"
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

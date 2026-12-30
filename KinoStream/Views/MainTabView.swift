@@ -3,8 +3,11 @@ import SwiftUI
 struct MainTabView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @State private var showAccountSheet = false
     @State private var showSplash = true
+    @State private var availableUpdate: AppUpdateInfo?
+    @State private var showUpdateAlert = false
 
     init() {
         // На iOS 26/27 не переопределяем фон таб-бара: система сама рисует
@@ -73,6 +76,31 @@ struct MainTabView: View {
         .task {
             // Подтягиваем историю с сервера при запуске (если пользователь вошёл в аккаунт).
             await AccountSync.shared.autoSync(modelContext: modelContext)
+            if let upd = await AppUpdater.checkForUpdate() {
+                availableUpdate = upd
+                if !showSplash {
+                    showUpdateAlert = true
+                }
+            }
+        }
+        .onChange(of: showSplash) { _, isShowing in
+            if !isShowing && availableUpdate != nil {
+                showUpdateAlert = true
+            }
+        }
+        .alert(
+            availableUpdate.map { "Доступно обновление \($0.versionName)" } ?? "Доступно обновление",
+            isPresented: $showUpdateAlert,
+            presenting: availableUpdate
+        ) { upd in
+            Button("Скачать IPA") {
+                openURL(upd.downloadURL)
+            }
+            Button("Позже", role: .cancel) {}
+        } message: { upd in
+            let current = "Установлена: \(AppUpdater.currentVersionName)"
+            let body = upd.notes.isEmpty ? current : "\(current)\n\n\(upd.notes)"
+            Text("\(body)\n\nОткроется загрузка нового IPA для установки через AltStore / SideStore / TrollStore.")
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

@@ -46,6 +46,9 @@ import androidx.compose.ui.unit.sp
 import com.local.kinostream.data.AccountSync
 import com.local.kinostream.data.MediaSearchResult
 import com.local.kinostream.data.PlaybackRequest
+import com.local.kinostream.services.AppUpdateInfo
+import com.local.kinostream.services.AppUpdater
+import com.local.kinostream.ui.components.AppUpdateDialog
 import com.local.kinostream.ui.components.rememberIsTvDevice
 import com.local.kinostream.ui.components.rememberIsWideScreen
 import com.local.kinostream.ui.player.UniversalPlayerScreen
@@ -69,10 +72,13 @@ fun MainScreen() {
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
     var showAccountDialog by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateDismissed by remember { mutableStateOf(false) }
 
-    // Синхронизация истории при запуске приложения (если пользователь вошёл в аккаунт).
+    // Синхронизация истории и тихая проверка обновлений на GitHub Releases при запуске.
     LaunchedEffect(Unit) {
         runCatching { AccountSync.syncNow(silent = true) }
+        availableUpdate = runCatching { AppUpdater.checkForUpdate() }.getOrNull()
     }
 
     Box(
@@ -176,6 +182,15 @@ fun MainScreen() {
         // Анимация запуска в стиле Кинопоиска
         if (showSplash) {
             KinopoiskSplashOverlay(onFinished = { showSplash = false })
+        }
+
+        // Уведомление об обновлении (показывается поверх после заставки, если вышла новая сборка)
+        val pendingUpdate = availableUpdate
+        if (!showSplash && !updateDismissed && pendingUpdate != null && activePlayback == null) {
+            AppUpdateDialog(
+                update = pendingUpdate,
+                onDismiss = { updateDismissed = true }
+            )
         }
     }
 }

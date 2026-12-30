@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -59,6 +59,19 @@ jobs:
           fi
           xcodegen --version
 
+      - name: Stamp iOS build version
+        run: |
+          python3 - <<'PY'
+          import os, re
+          num = os.environ["GITHUB_RUN_NUMBER"]
+          p = "project.yml"
+          txt = open(p, encoding="utf-8").read()
+          txt = re.sub(r'CFBundleShortVersionString:\s*"[^"]+"', f'CFBundleShortVersionString: "1.0.{num}"', txt)
+          txt = re.sub(r'CFBundleVersion:\s*"[^"]+"', f'CFBundleVersion: "{num}"', txt)
+          open(p, "w", encoding="utf-8").write(txt)
+          print(f"Stamped iOS version: 1.0.{num} ({num})")
+          PY
+
       - name: Generate Xcode project
         run: |
           xcodegen generate --spec project.yml
@@ -79,12 +92,55 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package IPA
+      - name: Package IPA & generate update manifest
+        env:
+          GH_REPO: ${{ github.repository }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/KinoStream.app Payload/
           zip -r KinoStream.ipa Payload
           ls -lh KinoStream.ipa
+          python3 - <<'PY'
+          import json, os, datetime
+          repo = os.environ["GH_REPO"]
+          num = int(os.environ["GITHUB_RUN_NUMBER"])
+          sha = os.environ["GITHUB_SHA"][:7]
+          msg = (os.environ.get("COMMIT_MSG") or "").splitlines()
+          notes = msg[0][:180] if msg else f"Обновление KinoStream 1.0.{num}"
+          manifest = {
+              "platform": "ios",
+              "build": num,
+              "versionName": f"1.0.{num}",
+              "sha": sha,
+              "notes": notes,
+              "downloadUrl": f"https://github.com/{repo}/releases/download/ios-latest/KinoStream.ipa",
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat()
+          }
+          with open("ios-update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Publish iOS Release (ios-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="ios-latest"
+          TITLE="KinoStream iOS 1.0.${GITHUB_RUN_NUMBER}"
+          NOTES="Автоматическая сборка Unsigned IPA (${GITHUB_SHA:0:7})."
+          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" KinoStream.ipa ios-update.json --clobber -R "$GH_REPO"
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" -R "$GH_REPO"
+          else
+            gh release create "$TAG" KinoStream.ipa ios-update.json \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --latest=false \
+              -R "$GH_REPO"
+          fi
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4

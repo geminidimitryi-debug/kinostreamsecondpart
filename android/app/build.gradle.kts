@@ -12,8 +12,10 @@ android {
         applicationId = "com.local.kinostream"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        val propCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull()
+        val propName = (project.findProperty("appVersionName") as String?)?.takeIf { it.isNotBlank() }
+        versionCode = propCode ?: 1
+        versionName = propName ?: "1.0.0"
     }
 
     buildTypes {

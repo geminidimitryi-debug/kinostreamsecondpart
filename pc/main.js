@@ -3,6 +3,25 @@
 
 const { app, BrowserWindow, ipcMain, shell, net } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { spawn } = require('child_process');
+
+const UPDATE_MANIFEST_URL = 'https://github.com/holodovsergej787-droid/KinoStream/releases/download/pc-latest/pc-update.json';
+
+function readBuildInfo() {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, 'data', 'build-info.json'), 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    return {
+      build: Number(parsed.build) || 0,
+      versionName: String(parsed.versionName || app.getVersion()),
+      sha: String(parsed.sha || '')
+    };
+  } catch (_e) {
+    return { build: 0, versionName: app.getVersion(), sha: '' };
+  }
+}
 
 // User-Agent мобильного Safari (iPhone). Его же использует Android-версия (HttpClientProvider.MOBILE_USER_AGENT).
 // ВАЖНО: CDN datavex (cdnr.interkh.com) отдаёт сегменты HLS только с этим User-Agent —
@@ -145,12 +164,118 @@ ipcMain.handle('ks:open-external', async (_event, url) => {
   return true;
 });
 
-ipcMain.handle('ks:app-info', async () => ({
-  appVersion: app.getVersion(),
-  electron: process.versions.electron,
-  chrome: process.versions.chrome,
-  platform: process.platform
-}));
+ipcMain.handle('ks:app-info', async () => {
+  const bi = readBuildInfo();
+  return {
+    appVersion: bi.versionName || app.getVersion(),
+    build: bi.build,
+    sha: bi.sha,
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    platform: process.platform
+  };
+});
+
+ipcMain.handle('ks:check-update', async () => {
+  const local = readBuildInfo();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const url = UPDATE_MANIFEST_URL + '?t=' + Math.floor(Date.now() / 60000);
+    let resp;
+    try {
+      resp = await fetch(url, { headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' }, signal: controller.signal });
+    } catch (_e) {
+      resp = await net.fetch(url, { headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' }, signal: controller.signal });
+    }
+    if (!resp.ok) return { available: false, local };
+    const text = (await resp.text()).replace(/^\uFEFF/, '');
+    const remote = JSON.parse(text);
+    const remoteBuild = Number(remote.build) || 0;
+    const installerUrl = String(remote.installerUrl || '');
+    if (remoteBuild > local.build && /^https:\/\//i.test(installerUrl)) {
+      return {
+        available: true,
+        local,
+        remote: {
+          build: remoteBuild,
+          versionName: String(remote.versionName || ('1.0.' + remoteBuild)),
+          sha: String(remote.sha || ''),
+          notes: String(remote.notes || ''),
+          installerUrl,
+          zipUrl: String(remote.zipUrl || '')
+        }
+      };
+    }
+    return { available: false, local };
+  } catch (_e) {
+    return { available: false, local };
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+ipcMain.handle('ks:install-update', async (event, installerUrl) => {
+  if (!installerUrl || !/^https:\/\//i.test(String(installerUrl))) {
+    return { ok: false, error: 'Некорректная ссылка на обновление' };
+  }
+  const outPath = path.join(os.tmpdir(), 'KinoStream-Setup-update.exe');
+  try {
+    try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch (_e) {}
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 180000);
+    let resp;
+    try {
+      try {
+        resp = await fetch(installerUrl, { redirect: 'follow', signal: controller.signal });
+      } catch (_e) {
+        resp = await net.fetch(installerUrl, { redirect: 'follow', signal: controller.signal });
+      }
+      if (!resp.ok || !resp.body) {
+        return { ok: false, error: 'HTTP ' + resp.status };
+      }
+      const total = Number(resp.headers.get('content-length')) || 0;
+      const reader = resp.body.getReader();
+      const ws = fs.createWriteStream(outPath);
+      let downloaded = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          ws.write(Buffer.from(value));
+          downloaded += value.byteLength;
+          if (total > 0 && event && event.sender && !event.sender.isDestroyed()) {
+            event.sender.send('ks:update-progress', {
+              percent: Math.min(100, Math.round((downloaded / total) * 100)),
+              downloaded,
+              total
+            });
+          }
+        }
+      } finally {
+        await new Promise((resolve) => ws.end(resolve));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const stat = fs.statSync(outPath);
+    if (!stat || stat.size < 1000000) {
+      return { ok: false, error: 'Установщик скачан не полностью' };
+    }
+
+    // Запускаем Inno Setup поверх текущей версии и аккуратно закрываем приложение.
+    const child = spawn(outPath, ['/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS'], {
+      detached: true,
+      stdio: 'ignore'
+    });
+    child.unref();
+    setTimeout(() => { app.quit(); }, 600);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
 
 // Разрешаем аппаратное ускорение видео и автовоспроизведение без жеста.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');

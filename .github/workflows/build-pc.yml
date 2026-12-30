@@ -8,6 +8,9 @@ on:
       - '.github/workflows/build-pc.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -20,6 +23,20 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+
+      - name: Stamp PC build version
+        shell: pwsh
+        run: |
+          $num = [int]$env:GITHUB_RUN_NUMBER
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          $info = [ordered]@{
+            build = $num
+            versionName = "1.0.$num"
+            sha = $sha
+          }
+          $json = $info | ConvertTo-Json -Depth 3
+          Set-Content -Path "pc/data/build-info.json" -Value $json -Encoding UTF8
+          Write-Host $json
 
       - name: Install dependencies
         working-directory: pc
@@ -58,12 +75,64 @@ jobs:
             choco install innosetup -y --no-progress
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          & $iscc "pc/installer/KinoStream.iss"
+          $ver = "1.0.$($env:GITHUB_RUN_NUMBER)"
+          & $iscc "/DAppVersion=$ver" "pc/installer/KinoStream.iss"
           if (-not (Test-Path "pc/dist/KinoStream-Setup-win32-x64.exe")) {
             Write-Error "KinoStream-Setup-win32-x64.exe not found"
             exit 1
           }
           Get-Item "pc/dist/KinoStream-Setup-win32-x64.exe" | Select-Object Name, Length
+
+      - name: Generate PC update manifest
+        shell: pwsh
+        env:
+          GH_REPO: ${{ github.repository }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          $num = [int]$env:GITHUB_RUN_NUMBER
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          $repo = $env:GH_REPO
+          $lines = ($env:COMMIT_MSG -split "`r?`n")
+          $notes = if ($lines.Length -gt 0 -and $lines[0].Trim()) { $lines[0].Trim().Substring(0, [Math]::Min(180, $lines[0].Trim().Length)) } else { "Обновление KinoStream 1.0.$num" }
+          $manifest = [ordered]@{
+            platform = "pc"
+            build = $num
+            versionName = "1.0.$num"
+            sha = $sha
+            notes = $notes
+            installerUrl = "https://github.com/$repo/releases/download/pc-latest/KinoStream-Setup-win32-x64.exe"
+            zipUrl = "https://github.com/$repo/releases/download/pc-latest/KinoStream-PC-win32-x64.zip"
+            publishedAt = [DateTime]::UtcNow.ToString("o")
+          }
+          $json = $manifest | ConvertTo-Json -Depth 4
+          Set-Content -Path "pc-update.json" -Value $json -Encoding UTF8
+          Write-Host $json
+
+      - name: Publish PC Release (pc-latest)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $tag = "pc-latest"
+          $num = $env:GITHUB_RUN_NUMBER
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          $title = "KinoStream PC (Windows) 1.0.$num"
+          $notes = "Автоматическая сборка Windows PC ($sha)."
+          $exe = "pc/dist/KinoStream-Setup-win32-x64.exe"
+          $zip = "KinoStream-PC-win32-x64.zip"
+          gh release view $tag -R $env:GH_REPO > $null 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe $zip pc-update.json --clobber -R $env:GH_REPO
+            gh release edit $tag --title $title --notes $notes -R $env:GH_REPO
+          } else {
+            gh release create $tag $exe $zip pc-update.json `
+              --title $title `
+              --notes $notes `
+              --target $env:GITHUB_SHA `
+              --latest=false `
+              -R $env:GH_REPO
+          }
 
       - name: Upload PC artifact (ZIP)
         uses: actions/upload-artifact@v4

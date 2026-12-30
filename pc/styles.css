@@ -2207,3 +2207,97 @@ img {
       linear-gradient(180deg, rgba(10, 10, 13, 0.3) 0%, rgba(10, 10, 13, 0.72) 45%, rgba(10, 10, 13, 0.94) 100%);
   }
 }
+
+/* ------------------------------------------------------------------ */
+/*  Окно автообновления                                                */
+/* ------------------------------------------------------------------ */
+.update-overlay {
+  z-index: 950;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  background: rgba(0, 0, 0, 0.65);
+}
+.update-sheet {
+  width: min(460px, 92vw);
+  padding: 28px 26px 24px;
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(20, 20, 24, 0.92));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+.update-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: rgba(255, 95, 21, 0.2);
+  border: 1px solid rgba(255, 138, 61, 0.35);
+  color: #ff9c54;
+  font-size: 28px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.update-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: #fff;
+}
+.update-meta {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.58);
+}
+.update-notes {
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.86);
+  max-width: 100%;
+  word-break: break-word;
+}
+.update-progress-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.update-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.update-progress-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #ff4500, #ff9900);
+  transition: width 0.15s ease;
+}
+.update-progress-text {
+  font-size: 12px;
+  color: #ff9c54;
+}
+.update-error {
+  font-size: 12px;
+  color: #ff6b6b;
+}
+.update-actions {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+}
+.update-actions .btn {
+  flex: 1;
+  justify-content: center;
+}
+.update-actions .btn.primary {
+  flex: 1.45;
+}
