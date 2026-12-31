@@ -148,8 +148,21 @@ def extract_val_block(obj_src, val_name):
 
 def parse_movies(obj_src):
     items = []
-    for group, val_name in [("foreign", "foreignMovies"), ("russian", "russianMovies"), ("soviet", "sovietMovies"), ("cartoon", "cartoonMovies")]:
+    for group, val_name in [
+        ("newyear", "newYearMovies"),
+        ("foreign", "foreignMovies"),
+        ("foreign", "extraForeignMovies_1"),
+        ("foreign", "extraForeignMovies_2"),
+        ("foreign", "extraForeignMovies_3"),
+        ("foreign", "extraForeignMovies_4"),
+        ("foreign", "extraForeignMovies_5"),
+        ("russian", "russianMovies"),
+        ("soviet", "sovietMovies"),
+        ("cartoon", "cartoonMovies"),
+    ]:
         block = extract_val_block(obj_src, val_name)
+        if not block:
+            continue
         for args in parse_make_calls(block):
             if len(args) < 8:
                 continue
@@ -268,15 +281,26 @@ def build_shelves(movies, series, anime):
     foreign_shelf = [m for m in movies if m["collection"] == "foreign"]
     russian = [m for m in movies if m["collection"] == "russian"]
     soviet = [m for m in movies if m["collection"] == "soviet"]
+    holiday_kw = (
+        "один дома", "ёлки", "елки", "ирония судьбы", "карнавальная ночь",
+        "холодное сердце", "гринч", "клаус", "санта", "лапус", "полярный экспресс",
+        "рождеств", "новогод", "новый год", "морозко", "чародеи", "эльф",
+        "реальная любовь", "отпуск по обмену", "интуиция", "семьянин",
+        "щелкунчик", "гремлины", "кошмар перед рождеством", "три орешка"
+    )
+    ny_items = [m for m in movies if m["collection"] == "newyear"]
+    ny_keys = {m["normalizedKey"] for m in ny_items}
+    ny_extras = [m for m in movies if m["normalizedKey"] not in ny_keys and any(k in m["title"].lower() for k in holiday_kw)]
     movie_shelves = [
+        shelf("bi_newyear", "Новогодние и рождественские", ny_items + ny_extras),
         shelf("bi_top25", "Лучшие фильмы", movies, 40),
         shelf("bi_russian", "Русское кино", russian),
         shelf("bi_soviet", "Советская классика", soviet),
         shelf("bi_cartoons", "Мультфильмы", [m for m in movies if "мультфильм" in m["genre"]], 300),
-        shelf("bi_scifi", "Фантастика", [m for m in movies if "фантастика" in m["genre"]], 60),
-        shelf("bi_action", "Боевики и криминал", [m for m in movies if "боевик" in m["genre"] or "криминал" in m["genre"]], 60),
-        shelf("bi_comedy", "Комедии", [m for m in movies if "комедия" in m["genre"]], 60),
-        shelf("bi_thriller", "Триллеры и драмы", [m for m in movies if "триллер" in m["genre"] or "драма" in m["genre"]], 60),
+        shelf("bi_scifi", "Фантастика", [m for m in movies if "фантастика" in m["genre"]], 120),
+        shelf("bi_action", "Боевики и криминал", [m for m in movies if "боевик" in m["genre"] or "криминал" in m["genre"]], 120),
+        shelf("bi_comedy", "Комедии", [m for m in movies if "комедия" in m["genre"]], 120),
+        shelf("bi_thriller", "Триллеры и драмы", [m for m in movies if "триллер" in m["genre"] or "драма" in m["genre"]], 120),
     ]
     russian_series = [s for s in series if s["collection"] == "russian"]
     series_shelves = [
