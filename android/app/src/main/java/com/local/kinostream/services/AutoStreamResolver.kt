@@ -148,6 +148,60 @@ object AutoStreamResolver {
         return false
     }
 
+    // Проверенные чистые RuTube HLS для фильмов, у которых в Collaps вшита заглушка Lift (liftapp.ink)
+    private val cleanRuTubeOverrides: Map<Int, List<Pair<String, Int>>> = mapOf(
+        485775 to listOf(
+            "214ef1e8c6c83c6e1c46c5a861b2dd22" to 5788,
+            "baca408537cdc197f8b71aa6c2684469" to 5591
+        ), // В поисках Санта Лапуса (2010) — 720p 5.2 Mbps без Lift-заглушки
+        694391 to listOf(
+            "cd511c58eb2daebdcfa6fb12760dce19" to 5173
+        ), // Санта Лапус 2: Санта лапушки (2012) — 720p 5.3 Mbps без Lift-заглушки
+        432619 to listOf(
+            "7bdb92b6f83ac017809f3caeb1a01733" to 5312
+        ) // Санта-щенки / Рождественская пятёрка (2009) — 1080p Full HD
+    )
+
+    private fun resolveCleanRuTubeOverride(
+        kpId: Int,
+        title: String,
+        blockedIds: Set<String>
+    ): List<ResolvedVideo> {
+        val entries = cleanRuTubeOverrides[kpId] ?: return emptyList()
+        val found = mutableListOf<ResolvedVideo>()
+        for ((idx, pair) in entries.withIndex()) {
+            val (videoId, dur) = pair
+            val rid = "rt_clean_${kpId}_$videoId"
+            if (blockedIds.contains(rid)) continue
+            when (val verify = verifyAndEnrichRuTubeCandidate(videoId)) {
+                is RuTubeVerifyResult.PlayableHLS -> {
+                    val qLabel = when {
+                        verify.isFullHD -> "1080p"
+                        verify.isHD -> "720p"
+                        else -> "HLS"
+                    }
+                    found.add(
+                        ResolvedVideo(
+                            id = rid,
+                            sourceName = "RuTube (HLS $qLabel)",
+                            title = title,
+                            durationSeconds = dur,
+                            embedURL = "https://rutube.ru/play/embed/$videoId",
+                            directStreamURL = verify.url,
+                            streamHeaders = mapOf(
+                                "User-Agent" to HttpClientProvider.MOBILE_USER_AGENT,
+                                "Referer" to "https://rutube.ru/"
+                            ),
+                            score = 520 - idx
+                        )
+                    )
+                }
+                else -> Unit
+            }
+        }
+        return found
+    }
+
     suspend fun resolve(
         title: String,
         originalTitle: String,
@@ -178,6 +232,15 @@ object AutoStreamResolver {
                     }
                     return@withContext listOf(override)
                 }
+            }
+        }
+
+        // 0.5. Проверенные чистые RuTube HLS для фильмов с битой заглушкой в Collaps (например, Санта Лапус 1/2)
+        if (kinopoiskId != null && !isSeries && preferredSource == MediaSourcePreference.AUTO) {
+            val cleanOverride = resolveCleanRuTubeOverride(kinopoiskId, title, blockedIds)
+            if (cleanOverride.isNotEmpty()) {
+                lastDebug = "kp=$kinopoiskId clean_rt=${cleanOverride.size}"
+                return@withContext cleanOverride
             }
         }
 

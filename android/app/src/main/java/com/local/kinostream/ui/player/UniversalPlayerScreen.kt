@@ -669,30 +669,6 @@ fun UniversalPlayerScreen(
             )
         }
 
-        // Кнопка модерации (флаг) — ниже верхней панели плеера, чтобы не перекрывать бейдж источника и PiP
-        if (resolvedDirectURL != null) {
-            var flagFocused by remember { mutableStateOf(false) }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 68.dp, end = 20.dp)
-                    .size(34.dp)
-                    .kpGlass(CircleShape)
-                    .then(if (flagFocused) Modifier.border(2.dp, KPTheme.accentOrangeLight, CircleShape) else Modifier)
-                    .onFocusChanged { flagFocused = it.isFocused }
-                    .clickable { showModerationSheet = true },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.Flag,
-                    contentDescription = "Исправить / Репорт",
-                    tint = KPTheme.accentOrangeLight,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -817,10 +793,6 @@ private fun CompactControlBar(
         Column(modifier = Modifier.weight(1f)) {
             Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = KPTheme.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-
-        SmallGlassCircleButton(onClick = onOpenModeration) {
-            Icon(Icons.Filled.Flag, contentDescription = "Модерация", tint = KPTheme.accentOrangeLight, modifier = Modifier.size(15.dp))
         }
 
         if (showSourcePicker) {

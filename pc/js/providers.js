@@ -1290,7 +1290,59 @@
     return null;
   }
 
+  // Проверенные чистые RuTube HLS для фильмов, у которых в Collaps вшита заглушка Lift (liftapp.ink)
+  const CLEAN_RUTUBE_OVERRIDES = {
+    485775: ['214ef1e8c6c83c6e1c46c5a861b2dd22', 'baca408537cdc197f8b71aa6c2684469'], // В поисках Санта Лапуса (2010)
+    694391: ['cd511c58eb2daebdcfa6fb12760dce19'], // Санта Лапус 2: Санта лапушки (2012)
+    432619: ['7bdb92b6f83ac017809f3caeb1a01733']  // Санта-щенки / Рождественская пятёрка (2009)
+  };
+
+  async function resolveCleanRuTubeOverride(kpId) {
+    const ids = CLEAN_RUTUBE_OVERRIDES[Number(kpId)];
+    if (!ids || !ids.length) return null;
+    for (let i = 0; i < ids.length; i++) {
+      try {
+        const opt = await window.KSBridge.fetchJson('https://rutube.ru/api/play/options/' + ids[i] + '/?format=json&no_404=true', {
+          headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://rutube.ru/' },
+          timeoutMs: 6000
+        });
+        const root = opt && opt.ok && opt.data ? opt.data : null;
+        if (!root) continue;
+        if (root.acl_access && root.acl_access.allowed === false) continue;
+        if (root.drm_info) continue;
+        const bal = root.video_balancer || {};
+        const m3u8 = cleanStr(bal.m3u8 || bal.hls);
+        if (!/^https?:\/\//i.test(m3u8)) continue;
+        let qLabel = '720p';
+        let maxH = 720;
+        const pl = await window.KSBridge.fetchText(m3u8, {
+          headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://rutube.ru/', 'Range': 'bytes=0-32767' },
+          timeoutMs: 6000
+        });
+        if ((pl.ok || pl.status === 206) && /#EXTM3U/i.test(pl.text || '')) {
+          const r = parseHlsMaxResolution(pl.text);
+          if (r.height >= 1000 || r.width >= 1800) { qLabel = '1080p'; maxH = r.height || 1080; }
+          else if (r.height >= 700 || r.width >= 1200) { qLabel = '720p'; maxH = r.height || 720; }
+          else { qLabel = 'HLS'; maxH = r.height || 480; }
+          return {
+            url: m3u8,
+            sourceName: 'RuTube (HLS ' + qLabel + ')',
+            isHls: true,
+            maxHeight: maxH,
+            headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://rutube.ru/' }
+          };
+        }
+      } catch (_e) {}
+    }
+    return null;
+  }
+
   async function resolveByKinopoisk(kpId, isSeries, season, episode, item) {
+    if (!isSeries && CLEAN_RUTUBE_OVERRIDES[Number(kpId)]) {
+      const cleanRt = await resolveCleanRuTubeOverride(kpId).catch(function () { return null; });
+      if (cleanRt && cleanRt.url) return cleanRt;
+    }
+
     // Запускаем ПАРАЛЛЕЛЬНО:
     //  - Kinobox (Veoveo/Turbo 1080p, если доступен),
     //  - RuTube Full HD (строгий поиск 1080p HLS без DRM/рекламы),

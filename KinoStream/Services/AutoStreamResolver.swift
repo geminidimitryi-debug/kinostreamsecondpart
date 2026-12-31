@@ -113,6 +113,60 @@ enum AutoStreamResolver {
         pattern: #"(?<!\d)(19\d{2}|20[0-2]\d)(?!\d)"#
     )
 
+    // Проверенные чистые RuTube HLS для фильмов, у которых в Collaps вшита заглушка Lift (liftapp.ink)
+    private static let cleanRuTubeOverrides: [Int: [(id: String, duration: Int)]] = [
+        485775: [
+            ("214ef1e8c6c83c6e1c46c5a861b2dd22", 5788),
+            ("baca408537cdc197f8b71aa6c2684469", 5591)
+        ], // В поисках Санта Лапуса (2010) — 720p 5.2 Mbps без Lift-заглушки
+        694391: [
+            ("cd511c58eb2daebdcfa6fb12760dce19", 5173)
+        ], // Санта Лапус 2: Санта лапушки (2012) — 720p 5.3 Mbps без Lift-заглушки
+        432619: [
+            ("7bdb92b6f83ac017809f3caeb1a01733", 5312)
+        ] // Санта-щенки / Рождественская пятёрка (2009) — 1080p Full HD
+    ]
+
+    private static func resolveCleanRuTubeOverride(
+        kpId: Int,
+        title: String,
+        blockedIds: Set<String>
+    ) async -> [ResolvedVideo] {
+        guard let entries = cleanRuTubeOverrides[kpId] else { return [] }
+        var found: [ResolvedVideo] = []
+        for (idx, entry) in entries.enumerated() {
+            let rid = "rt_clean_\(kpId)_\(entry.id)"
+            if blockedIds.contains(rid) { continue }
+            guard let embedURL = URL(string: "https://rutube.ru/play/embed/\(entry.id)") else { continue }
+            if case .playableHLS(let hlsURL, let w, let h) = await verifyAndEnrichRuTube(videoId: entry.id) {
+                let qLabel: String
+                if h >= 1000 || w >= 1800 {
+                    qLabel = "1080p"
+                } else if h >= 700 || w >= 1200 {
+                    qLabel = "720p"
+                } else {
+                    qLabel = "HLS"
+                }
+                found.append(
+                    ResolvedVideo(
+                        id: rid,
+                        sourceName: "RuTube (HLS \(qLabel))",
+                        title: title,
+                        durationSeconds: entry.duration,
+                        embedURL: embedURL,
+                        directStreamURL: hlsURL,
+                        streamHeaders: [
+                            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                            "Referer": "https://rutube.ru/"
+                        ],
+                        score: 520 - idx
+                    )
+                )
+            }
+        }
+        return found
+    }
+
     static func resolve(
         title: String,
         originalTitle: String,
@@ -138,6 +192,14 @@ enum AutoStreamResolver {
                episode: episode
            ), !blockedIds.contains(customSiteVideo.id) {
             return [customSiteVideo]
+        }
+
+        // 0.5. Проверенные чистые RuTube HLS для фильмов с битой заглушкой в Collaps (например, Санта Лапус 1/2)
+        if let kpId = kinopoiskId, !isSeries, preferredSource == .auto {
+            let cleanOverride = await resolveCleanRuTubeOverride(kpId: kpId, title: title, blockedIds: blockedIds)
+            if !cleanOverride.isEmpty {
+                return cleanOverride
+            }
         }
 
         // 1. Для аниме сначала пробуем специализированные источники (AniLibria HLS + Kodik со всеми озвучками)

@@ -448,14 +448,6 @@ struct UniversalPlayerView: View {
 
             Spacer()
 
-            Button { showModerationSheet = true } label: {
-                Image(systemName: "flag.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(KPTheme.accentOrangeLight)
-                    .frame(width: 32, height: 32)
-                    .kpGlass(in: Circle())
-            }
-
             if resolvedVideos.count > 1 && activeCustomLink == nil {
                 Menu {
                     ForEach(Array(resolvedVideos.enumerated()), id: \.element.id) { index, video in
