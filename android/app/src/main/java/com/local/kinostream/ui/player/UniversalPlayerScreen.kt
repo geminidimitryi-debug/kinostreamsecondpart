@@ -247,7 +247,13 @@ fun UniversalPlayerScreen(
         }
     }
 
-    fun saveProgress(current: Double, duration: Double) {
+    var lastSavedProgressMs by remember { mutableStateOf(0L) }
+
+    fun saveProgress(current: Double, duration: Double, force: Boolean = false) {
+        val nowMs = System.currentTimeMillis()
+        // Не дёргаем диск/StateFlow каждые 800 мс на слабых ТВ-приставках — сохраняем раз в 10 с.
+        if (!force && nowMs - lastSavedProgressMs < 10_000L) return
+        lastSavedProgressMs = nowMs
         val sourceTitle = activeVideo?.sourceName ?: activeSourcePreference.title
         val existing = KinoDatabase.history.value.firstOrNull { it.contentKey == currentContentKey }
         val item = if (existing != null) {

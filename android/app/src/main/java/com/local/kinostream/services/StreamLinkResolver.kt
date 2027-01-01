@@ -303,10 +303,10 @@ object StreamLinkResolver {
     // MARK: - Collaps / Datavex embed (с рабочими зеркалами)
 
     val COLLAPS_BASES = listOf(
+        "https://api.kinogram.best/embed/kp/",
         "https://api.nextembed.ws/embed/kp/",
         "https://api.ortified.ws/embed/kp/",
-        "https://api.datavex.ws/embed/kp/",
-        "https://api.kinogram.best/embed/kp/"
+        "https://api.datavex.ws/embed/kp/"
     )
 
     data class CollapsResolved(

@@ -100,12 +100,6 @@ fun HomeScreen(
     val currentShelves = SearchAggregator.shelves(selectedCategory)
     val isLoading = SearchAggregator.isLoading(selectedCategory)
 
-    LaunchedEffect(Unit) {
-        launch { SearchAggregator.loadHomeCategory(HomeCategory.MOVIES) }
-        launch { SearchAggregator.loadHomeCategory(HomeCategory.SERIES) }
-        launch { SearchAggregator.loadHomeCategory(HomeCategory.ANIME) }
-    }
-
     LaunchedEffect(selectedCategory) {
         SearchAggregator.loadHomeCategory(selectedCategory)
     }
@@ -244,7 +238,6 @@ private fun ContinueHeroBanner(
                 url = entry.effectiveBackdropURL,
                 cornerRadius = 0.dp,
                 alignment = BiasAlignment(0f, -0.3f),
-                blurRadius = 22.dp,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -540,7 +533,6 @@ private fun CatalogHeroBanner(
                 url = item.backdropURL ?: item.posterURL,
                 cornerRadius = 0.dp,
                 alignment = BiasAlignment(0f, -0.3f),
-                blurRadius = 22.dp,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -896,11 +888,12 @@ private fun ShelfCarousel(
             modifier = Modifier.padding(horizontal = horizontalPad)
         )
 
+        val uniqueItems = remember(shelf.id, shelf.items) { shelf.items.distinctBy { it.id } }
         LazyRow(
             contentPadding = PaddingValues(horizontal = horizontalPad),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(shelf.items.distinctBy { it.id }, key = { it.id }) { item ->
+            items(uniqueItems, key = { it.id }) { item ->
                 Column(
                     modifier = Modifier
                         .width(cardWidth)

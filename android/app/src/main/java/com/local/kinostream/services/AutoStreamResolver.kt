@@ -342,7 +342,7 @@ object AutoStreamResolver {
                     }
                 }
                 val rtDeferred = async {
-                    withTimeoutOrNull(5_500L) {
+                    withTimeoutOrNull(7_500L) {
                         resolveRuTubeFullHD(
                             title = title,
                             originalTitle = originalTitle,
@@ -357,12 +357,13 @@ object AutoStreamResolver {
                     }
                 }
 
-                // Как только готов первый быстрый источник (обычно RuTube 1080p за ~1 с),
-                // даём остальным максимум 1,2 с дойти и сразу запускаем видео — без 25-секундного ожидания.
+                // Ждём быстрые чистые источники (RuTube 1080p/720p и Kinobox) — не позволяем
+                // Collaps перехватить победу раньше, т.к. Collaps/interkh.com подменяет поток на рекламу Lift.
                 var kbRes: List<KinoboxResolved>? = null
                 var colRes: StreamLinkResolver.CollapsResolved? = null
                 var rtRes: ResolvedVideo? = null
-                var anyWinner = false
+                var cleanWinner = false
+                var colDone = false
                 val startWait = kotlinx.coroutines.channels.Channel<Int>(capacity = 4)
                 val w1 = launch { kbRes = kbDeferred.await(); startWait.trySend(1) }
                 val w2 = launch { colRes = colDeferred.await(); startWait.trySend(2) }
@@ -370,14 +371,23 @@ object AutoStreamResolver {
 
                 var received = 0
                 while (received < 3) {
-                    val got = if (anyWinner) {
-                        withTimeoutOrNull(1_200L) { startWait.receive() } ?: break
+                    val got = if (cleanWinner) {
+                        withTimeoutOrNull(900L) { startWait.receive() } ?: break
                     } else {
                         startWait.receive()
                     }
                     received++
-                    if ((got == 1 && !kbRes.isNullOrEmpty()) || (got == 2 && colRes != null) || (got == 3 && rtRes != null)) {
-                        anyWinner = true
+                    if (got == 2) colDone = true
+                    if ((got == 1 && !kbRes.isNullOrEmpty()) || (got == 3 && rtRes != null)) {
+                        cleanWinner = true
+                        // Если RuTube 1080p/720p уже готов — не ждём медленный Collaps!
+                        if (got == 3 && rtRes != null && (colDone || !isSeries)) {
+                            if (kbRes == null) {
+                                val kbNow = withTimeoutOrNull(700L) { kbDeferred.await() }
+                                if (kbNow != null) kbRes = kbNow
+                            }
+                            break
+                        }
                     }
                 }
                 w1.cancel(); w2.cancel(); w3.cancel()
@@ -1064,6 +1074,7 @@ object AutoStreamResolver {
             buildList {
                 if (cleanYear.length == 4) add("$title $cleanYear фильм")
                 add("$title фильм")
+                add(title)
             }.distinct()
         }
 
@@ -1075,7 +1086,7 @@ object AutoStreamResolver {
             return null
         }
 
-        val strict = filterAndRankStrict(
+        var strict = filterAndRankStrict(
             candidates = candidates,
             title = title,
             originalTitle = originalTitle,
@@ -1086,21 +1097,44 @@ object AutoStreamResolver {
             voiceover = voiceover,
             durationRange = durationRange,
             blockedIds = blockedIds
-        ).filter { it.id.startsWith("rt_") }.take(4)
+        ).filter { it.id.startsWith("rt_") }.take(5)
+
+        // Для короткометражных советских мультфильмов (Винни-Пух, Карлсон, Простоквашино, Умка и др.):
+        // если полнометражных (>60 мин) совпадений нет, разрешаем 4–60 мин с тем же строгим совпадением названия.
+        if (strict.isEmpty() && !isSeries && durationRange.first >= 3600) {
+            strict = filterAndRankStrict(
+                candidates = candidates,
+                title = title,
+                originalTitle = originalTitle,
+                year = year,
+                isSeries = false,
+                season = season,
+                episode = episode,
+                voiceover = voiceover,
+                durationRange = 240..3599,
+                blockedIds = blockedIds
+            ).filter { it.id.startsWith("rt_") }.take(5)
+        }
 
         lastRuTubeDebug = "c${candidates.size}/s${strict.size}"
 
+        // Принимаем любой чистый RuTube HLS (приоритет: 1080p > 720p > SD), чтобы не попадать на заглушку Lift в Collaps.
         val verifiedList = coroutineScope {
             strict.map { cand ->
                 async {
                     val rtId = cand.id.removePrefix("rt_")
                     val verified = verifyAndEnrichRuTubeCandidate(rtId)
-                    if (verified is RuTubeVerifyResult.PlayableHLS && verified.isFullHD) {
+                    if (verified is RuTubeVerifyResult.PlayableHLS) {
+                        val (qLabel, qScore) = when {
+                            verified.isFullHD -> "1080p" to 468
+                            verified.isHD -> "720p" to 462
+                            else -> "HLS" to 457
+                        }
                         cand.copy(
-                            sourceName = "RuTube (HLS 1080p)",
+                            sourceName = "RuTube (HLS $qLabel)",
                             directStreamURL = verified.url,
                             streamHeaders = StreamLinkResolver.defaultHeaders(verified.url),
-                            score = 458
+                            score = qScore
                         )
                     } else {
                         null
@@ -1108,7 +1142,7 @@ object AutoStreamResolver {
                 }
             }.awaitAll().filterNotNull()
         }
-        return verifiedList.firstOrNull()
+        return verifiedList.maxByOrNull { it.score }
     }
 
     private fun verifyAndEnrichRuTubeCandidate(videoId: String): RuTubeVerifyResult {

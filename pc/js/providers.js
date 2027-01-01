@@ -1234,7 +1234,7 @@
     const items = res && res.ok && res.data && Array.isArray(res.data.results) ? res.data.results : [];
     if (!items.length) return null;
 
-    const minDur = isSeries ? 1100 : 3600;
+    const minDur = isSeries ? 1100 : 240;
     const maxDur = isSeries ? 5400 : 16000;
     const reqWords = normTitle(title).split(' ').filter(function (w) { return w.length > 1 && !RT_STOP_WORDS.has(w); });
     const reqHasYear = year.length === 4;
@@ -1255,13 +1255,15 @@
         if (!reqHasDigit && new RegExp(normTitle(title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s+[2-9](?!\\d|\\s*сез|\\s*к)', 'i').test(normTitle(it.title))) continue;
       }
       let score = 0;
+      if (!isSeries && dur >= 3600) score += 50; // предпочитать полнометражные версии перед короткими
       if (reqHasYear && xt.indexOf(year) >= 0) score += 20;
       if (isSeries) score += 10;
       candidates.push({ id: it.id, score: score });
     }
     candidates.sort(function (a, b) { return b.score - a.score; });
 
-    const top = candidates.slice(0, 4);
+    const top = candidates.slice(0, 5);
+    let best = null;
     for (let i = 0; i < top.length; i++) {
       try {
         const opt = await window.KSBridge.fetchJson('https://rutube.ru/api/play/options/' + top[i].id + '/?format=json&no_404=true', {
@@ -1285,9 +1287,16 @@
         if (r.height >= 1000 || r.width >= 1800) {
           return { url: m3u8, sourceName: 'RuTube (HLS 1080p)', isHls: true, maxHeight: r.height || 1080 };
         }
+        const cand = {
+          url: m3u8,
+          sourceName: (r.height >= 700 || r.width >= 1200) ? 'RuTube (HLS 720p)' : 'RuTube (HLS)',
+          isHls: true,
+          maxHeight: r.height || 480
+        };
+        if (!best || cand.maxHeight > best.maxHeight) best = cand;
       } catch (_e) {}
     }
-    return null;
+    return best;
   }
 
   // Проверенные чистые RuTube HLS для фильмов, у которых в Collaps вшита заглушка Lift (liftapp.ink)

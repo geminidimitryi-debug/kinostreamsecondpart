@@ -1123,6 +1123,7 @@ enum AutoStreamResolver {
         } else {
             if cleanYear.count == 4 { queries.append("\(title) \(cleanYear) фильм") }
             queries.append("\(title) фильм")
+            queries.append(title)
         }
 
         var candidates: [ResolvedVideo] = []
@@ -1136,7 +1137,7 @@ enum AutoStreamResolver {
         }
         guard !candidates.isEmpty else { return nil }
 
-        let strict = filterAndRankStrict(
+        var strict = filterAndRankStrict(
             candidates: candidates,
             title: title,
             originalTitle: originalTitle,
@@ -1147,25 +1148,53 @@ enum AutoStreamResolver {
             voiceover: voiceover,
             durationRange: durationRange,
             blockedIds: blockedIds
-        ).filter { $0.id.hasPrefix("rt_") }.prefix(4)
+        ).filter { $0.id.hasPrefix("rt_") }.prefix(5)
 
+        // Короткометражные советские мультфильмы (4–60 мин)
+        if strict.isEmpty && !isSeries && durationRange.lowerBound >= 3600 {
+            strict = filterAndRankStrict(
+                candidates: candidates,
+                title: title,
+                originalTitle: originalTitle,
+                year: year,
+                isSeries: false,
+                season: season,
+                episode: episode,
+                voiceover: voiceover,
+                durationRange: 240...3599,
+                blockedIds: blockedIds
+            ).filter { $0.id.hasPrefix("rt_") }.prefix(5)
+        }
+
+        // Принимаем любой чистый RuTube HLS (1080p > 720p > SD), чтобы не попадать на заглушку Lift в Collaps
+        var best: ResolvedVideo? = nil
         for cand in strict {
             let rtId = String(cand.id.dropFirst(3))
-            if case .playableHLS(let hls, let maxW, let maxH) = await verifyAndEnrichRuTube(videoId: rtId),
-               (maxH >= 1000 || maxW >= 1800) {
-                return ResolvedVideo(
+            if case .playableHLS(let hls, let maxW, let maxH) = await verifyAndEnrichRuTube(videoId: rtId) {
+                let qLabel: String
+                let qScore: Int
+                if maxH >= 1000 || maxW >= 1800 {
+                    qLabel = "1080p"; qScore = 468
+                } else if maxH >= 700 || maxW >= 1200 {
+                    qLabel = "720p"; qScore = 462
+                } else {
+                    qLabel = "HLS"; qScore = 457
+                }
+                let vid = ResolvedVideo(
                     id: cand.id,
-                    sourceName: "RuTube (HLS 1080p)",
+                    sourceName: "RuTube (HLS \(qLabel))",
                     title: cand.title,
                     durationSeconds: cand.durationSeconds,
                     embedURL: cand.embedURL,
                     directStreamURL: hls,
                     streamHeaders: StreamLinkResolver.defaultHeaders(for: hls),
-                    score: 458
+                    score: qScore
                 )
+                if qScore == 468 { return vid }
+                if best == nil || vid.score > best!.score { best = vid }
             }
         }
-        return nil
+        return best
     }
 
     /// Проверяет доступность ролика (отсекает платные подписки PREMIER/DRM) и достаёт прямой .m3u8

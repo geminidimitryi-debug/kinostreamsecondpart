@@ -88,6 +88,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -212,10 +213,42 @@ fun NativeExoPlayerView(
         sanitizedHeaders.entries.sortedBy { it.key }.joinToString("|") { "${it.key}=${it.value}" }
     }
 
+    val liftStubETags = remember {
+        setOf(
+            "\"6a868b05-3ffb8\"", "\"6a8fca7f-5f8f8\"", "\"6a310d9a-3ffb8\"",
+            "\"6a311bac-3ffb8\"", "\"6a255c7d-5f8f8\"", "\"6aa4cdbf-3ffb8\"",
+            "\"6accd536-3ffb8\"", "\"6ac4774d-"
+        )
+    }
+    val liftStubDates = remember {
+        setOf(
+            "Thu, 20 Aug 2026 05:05:09 GMT",
+            "Thu, 27 Aug 2026 05:26:23 GMT",
+            "Tue, 16 Jun 2026 08:47:22 GMT",
+            "Tue, 16 Jun 2026 09:47:24 GMT",
+            "Sun, 07 Jun 2026 11:56:45 GMT",
+            "Sat, 12 Sep 2026 03:57:51 GMT"
+        )
+    }
+
     val playerClient = remember(context) {
         HttpClientProvider.client.newBuilder()
-            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val resp = chain.proceed(chain.request())
+                val host = chain.request().url.host.lowercase()
+                if (host.contains("interkh.com") && chain.request().url.encodedPath.endsWith(".ts")) {
+                    val etag = resp.header("ETag").orEmpty()
+                    val lm = resp.header("Last-Modified").orEmpty()
+                    val isLift = liftStubDates.contains(lm) || liftStubETags.any { etag.startsWith(it) }
+                    if (isLift) {
+                        resp.close()
+                        throw java.io.IOException("Blocked Lift ad stub segment from interkh.com")
+                    }
+                }
+                resp
+            }
             .build()
     }
 
@@ -233,6 +266,9 @@ fun NativeExoPlayerView(
         DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .setPreferredAudioLanguages("ru", "rus")
+                .setMaxVideoSize(1920, 1080)
+                .setMaxVideoFrameRate(60)
+                .setExceedRendererCapabilitiesIfNecessary(true)
                 .setAllowVideoMixedMimeTypeAdaptiveness(true)
                 .setAllowVideoNonSeamlessAdaptiveness(true)
                 .build()
@@ -244,15 +280,20 @@ fun NativeExoPlayerView(
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
+        // Сбалансированная буферизация для ТВ-приставок (X96Q и др.):
+        // быстрый старт (1.5 с) и устойчивый запас после просадки сети (5 с), без бесконечных фризов.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000, // minBufferMs (вместо стандартных 50 с)
-                35_000, // maxBufferMs
-                1_000,  // bufferForPlaybackMs — быстрый старт за ~1 с
-                2_000   // bufferForPlaybackAfterRebufferMs
+                20_000, // minBufferMs
+                60_000, // maxBufferMs
+                1_500,  // bufferForPlaybackMs — быстрый старт
+                5_000   // bufferForPlaybackAfterRebufferMs — без циклов зависания на Wi-Fi
             )
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        ExoPlayer.Builder(context)
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(loadControl)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(okHttpFactory))
@@ -627,6 +668,7 @@ fun NativeExoPlayerView(
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
+                    keepScreenOn = true
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,

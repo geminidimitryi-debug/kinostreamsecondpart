@@ -41,11 +41,14 @@ import androidx.compose.ui.graphics.Shape
 import android.os.Build
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 
 object KPTheme {
     val background = Color(0xFF0A0A0A)
@@ -215,42 +218,24 @@ fun KPPosterImage(
                 tint = KPTheme.textSecondary.opacity(0.4f)
             )
         } else {
-            SubcomposeAsyncImage(
-                model = url,
+            val ctx = LocalContext.current
+            val request = remember(url) {
+                ImageRequest.Builder(ctx)
+                    .data(url)
+                    .size(320, 480)
+                    .precision(Precision.INEXACT)
+                    .allowRgb565(true)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alignment = alignment,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(blurMod),
-                loading = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(KPTheme.surface),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Movie,
-                            contentDescription = null,
-                            tint = KPTheme.textSecondary.opacity(0.25f)
-                        )
-                    }
-                },
-                error = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(KPTheme.surface),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Movie,
-                            contentDescription = null,
-                            tint = KPTheme.textSecondary.opacity(0.4f)
-                        )
-                    }
-                }
+                    .then(blurMod)
             )
         }
     }
@@ -259,42 +244,23 @@ fun KPPosterImage(
 fun Color.opacity(alpha: Float): Color = this.copy(alpha = alpha)
 
 /**
- * Стеклянная поверхность в стиле PC / Liquid Glass для пилюль, кнопок,
- * плеера, бокового меню TV и нижней панели.
+ * Стеклянная поверхность в стиле PC / Liquid Glass — облегчённая в 1 проход отрисовки
+ * для плавной работы на Android TV-приставках (без двойного овердроу GPU).
  */
 fun Modifier.kpGlass(shape: Shape): Modifier =
     this
         .clip(shape)
         .background(KPTheme.glassFill, shape)
-        .background(KPTheme.glassGradient, shape)
-        .border(
-            BorderStroke(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(KPTheme.glassHighlight, KPTheme.glassBorder, Color.White.copy(alpha = 0.06f))
-                )
-            ),
-            shape
-        )
+        .border(BorderStroke(1.dp, KPTheme.glassBorder), shape)
 
 /**
- * Полупрозрачная матовая карточка (как на ПК): глубина и тонкая светлая грань
- * без лишней нагрузки на GPU Android TV.
+ * Полупрозрачная матовая карточка (1 проход GPU).
  */
 fun Modifier.kpGlassCard(shape: Shape): Modifier =
     this
         .clip(shape)
         .background(KPTheme.glassCardFill, shape)
-        .background(KPTheme.glassCardGradient, shape)
-        .border(
-            BorderStroke(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.14f), KPTheme.glassCardBorder, Color.White.copy(alpha = 0.04f))
-                )
-            ),
-            shape
-        )
+        .border(BorderStroke(1.dp, KPTheme.glassCardBorder), shape)
 
 /**
  * Акцентное оранжевое стекло (для активных вкладок, чипов и навигации).
@@ -303,12 +269,11 @@ fun Modifier.kpGlassAccent(shape: Shape): Modifier =
     this
         .clip(shape)
         .background(KPTheme.glassAccentFill, shape)
-        .background(KPTheme.glassGradient, shape)
         .border(BorderStroke(1.dp, KPTheme.glassAccentBorder), shape)
 
 /**
- * Универсальный фокус-эффект для Android TV (D-Pad) и клавиатуры:
- * при фокусе подсвечивает элемент оранжевой рамкой и слегка увеличивает масштаб.
+ * Облегчённый фокус-эффект для Android TV (D-Pad): мгновенная оранжевая рамка
+ * без 200+ одновременных анимаций при прокрутке длинных полок.
  */
 fun Modifier.tvFocusableItem(
     shape: Shape = RoundedCornerShape(10.dp),
@@ -316,23 +281,17 @@ fun Modifier.tvFocusableItem(
     onClick: () -> Unit
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) scaleOnFocus else 1f,
-        label = "tvFocusScale"
-    )
     this
-        .scale(scale)
         .clip(shape)
         .then(
             if (focused) {
-                Modifier.border(BorderStroke(2.5.dp, KPTheme.accentOrangeLight), shape)
+                Modifier
+                    .background(KPTheme.accentOrange.copy(alpha = 0.14f), shape)
+                    .border(BorderStroke(2.5.dp, KPTheme.accentOrangeLight), shape)
             } else {
                 Modifier
             }
         )
         .onFocusChanged { focused = it.isFocused }
-        // ВАЖНО: только clickable (он сам является focus target и обрабатывает DPAD_CENTER/Enter).
-        // Раньше здесь было focusable().clickable() — два focus target, из-за чего пульт фокусировал
-        // внешний узел, а нажатие «ОК» не срабатывало.
         .clickable(onClick = onClick)
 }
